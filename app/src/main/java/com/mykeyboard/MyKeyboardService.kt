@@ -7,6 +7,7 @@ import android.content.Context
 import android.content.Intent
 import android.graphics.BitmapFactory
 import android.graphics.Color
+import android.graphics.Paint
 import android.graphics.Typeface
 import android.graphics.drawable.GradientDrawable
 import android.inputmethodservice.InputMethodService
@@ -30,6 +31,11 @@ import android.view.ViewGroup
 import android.view.animation.DecelerateInterpolator
 import android.view.animation.OvershootInterpolator
 import android.view.inputmethod.EditorInfo
+import android.view.textservice.SentenceSuggestionsInfo
+import android.view.textservice.SpellCheckerSession
+import android.view.textservice.SuggestionsInfo
+import android.view.textservice.TextInfo
+import android.view.textservice.TextServicesManager
 import android.widget.Button
 import android.widget.FrameLayout
 import android.widget.HorizontalScrollView
@@ -37,9 +43,10 @@ import android.widget.LinearLayout
 import android.widget.ScrollView
 import android.widget.TextView
 import java.io.File
+import java.util.Locale
 import kotlin.math.abs
 
-class MyKeyboardService : InputMethodService() {
+class MyKeyboardService : InputMethodService(), SpellCheckerSession.SpellCheckerSessionListener {
 
     private var isRussian = true
     private var isCaps = false
@@ -70,6 +77,11 @@ class MyKeyboardService : InputMethodService() {
 
     private val activeButtons = mutableListOf<Pair<String, Button>>()
     private var toneGen: ToneGenerator? = null
+    private var spellSession: SpellCheckerSession? = null
+    private var lastCheckedWord = ""
+    private var lastSpellSuggestions = listOf<String>()
+    private var lastWordLooksTypo = false
+
     private val handler = Handler(Looper.getMainLooper())
     private var deleteStartTime = 0L
     private var isDeleting = false
@@ -79,7 +91,7 @@ class MyKeyboardService : InputMethodService() {
             if (!isDeleting) return
             deleteSelectionOrChar()
             triggerFeedback(null)
-            updateSuggestions()
+            requestSpellCheck()
             val elapsed = System.currentTimeMillis() - deleteStartTime
             val delay = when {
                 elapsed < 500L -> 100L
@@ -112,38 +124,11 @@ class MyKeyboardService : InputMethodService() {
         "привте" to "привет", "привеи" to "привет", "превет" to "привет", "привт" to "привет",
         "спс" to "спасибо", "пасиба" to "спасибо", "спасиба" to "спасибо", "спосибо" to "спасибо",
         "што" to "что", "щас" to "сейчас", "сичас" to "сейчас", "сейчс" to "сейчас",
-        "хорашо" to "хорошо", "харашо" to "хорошо", "хорошр" to "хорошо",
-        "пака" to "пока", "кагда" to "когда", "патом" to "потом", "патому" to "потому",
-        "севодня" to "сегодня", "завтро" to "завтра", "вчира" to "вчера",
-        "клавиотура" to "клавиатура", "клавиаутра" to "клавиатура", "алавиатуры" to "клавиатуры",
-        "тилефон" to "телефон", "анимацыи" to "анимации", "анимпции" to "анимации",
-        "щрифты" to "шрифты", "шрмфты" to "шрифты", "кнорки" to "кнопки", "кнопи" to "кнопки",
-        "примпрно" to "примерно", "почемы" to "почему", "правельно" to "правильно",
-        "правиьнее" to "правильнее", "качественее" to "качественнее", "миллиаржер" to "миллиардер",
+        "хорашо" to "хорошо", "харашо" to "хорошо", "пака" to "пока", "кагда" to "когда",
+        "патом" to "потом", "патому" to "потому", "севодня" to "сегодня", "завтро" to "завтра",
+        "вчира" to "вчера", "клавиотура" to "клавиатура", "тилефон" to "телефон",
         "teh" to "the", "helo" to "hello", "thx" to "thanks", "pls" to "please",
-        "becouse" to "because", "frend" to "friend", "recieve" to "receive", "wrold" to "world",
-        "keybord" to "keyboard", "setings" to "settings", "colro" to "color"
-    )
-
-    private val ruDict = listOf(
-        "привет", "пока", "спасибо", "пожалуйста", "хорошо", "нормально", "отлично", "супер",
-        "сегодня", "завтра", "вчера", "сейчас", "потом", "когда", "почему", "зачем", "потому",
-        "который", "человек", "время", "деньги", "работа", "школа", "телефон", "компьютер",
-        "клавиатура", "клавиатуры", "настройки", "анимация", "анимации", "красиво", "сделать",
-        "сделай", "добавить", "добавь", "нужно", "можно", "просто", "очень", "только", "всегда",
-        "никогда", "может", "будет", "знаю", "думаю", "хочу", "надо", "давай", "помоги",
-        "смотреть", "писать", "играть", "цвет", "кнопка", "кнопки", "экран", "язык", "звук",
-        "шрифт", "шрифты", "тема", "темы", "фото", "картинка", "быстро", "быстрее", "удалить",
-        "удаление", "текст", "слово", "слова", "правильно", "примерно", "больше", "меньше",
-        "шире", "выше", "ниже", "вибрация", "эффект", "эффекты", "радужный", "пробел", "автоисправление"
-    )
-
-    private val enDict = listOf(
-        "hello", "world", "thanks", "please", "sorry", "good", "great", "awesome", "perfect",
-        "today", "tomorrow", "yesterday", "always", "never", "maybe", "because", "before", "after",
-        "friend", "school", "phone", "keyboard", "settings", "theme", "color", "font", "fonts",
-        "style", "animation", "rainbow", "music", "video", "game", "code", "night", "money",
-        "luxury", "custom", "delete", "space", "language", "change", "faster", "wider", "better"
+        "becouse" to "because", "frend" to "friend", "recieve" to "receive"
     )
 
     override fun onEvaluateFullscreenMode(): Boolean = false
@@ -151,21 +136,95 @@ class MyKeyboardService : InputMethodService() {
     override fun onStartInputView(info: EditorInfo?, restarting: Boolean) {
         super.onStartInputView(info, restarting)
         loadPrefs()
+        initSpellChecker()
         refreshThemeBackground()
         if (screenMode == "keyboard") {
             renderKeys()
-            updateSuggestions()
+            requestSpellCheck()
+        }
+    }
+
+    override fun onDestroy() {
+        super.onDestroy()
+        try { spellSession?.close() } catch (_: Exception) {}
+        try { toneGen?.release() } catch (_: Exception) {}
+    }
+
+    private fun initSpellChecker() {
+        try {
+            spellSession?.close()
+            val tsm = getSystemService(Context.TEXT_SERVICES_MANAGER_SERVICE) as? TextServicesManager
+            val loc = if (isRussian) Locale("ru", "RU") else Locale.US
+            spellSession = tsm?.newSpellCheckerSession(null, loc, this, false)
+                ?: tsm?.newSpellCheckerSession(null, null, this, true)
+        } catch (_: Exception) {
+            spellSession = null
+        }
+    }
+
+    override fun onGetSuggestions(results: Array<out SuggestionsInfo>?) {
+        val info = results?.firstOrNull() ?: return
+        val attr = info.suggestionsAttributes
+        val looksTypo = (attr and SuggestionsInfo.RESULT_ATTR_LOOKS_LIKE_TYPO) != 0
+        val inDict = (attr and SuggestionsInfo.RESULT_ATTR_IN_THE_DICTIONARY) != 0
+        val list = mutableListOf<String>()
+        for (i in 0 until minOf(info.suggestionsCount, 3)) {
+            val s = info.getSuggestionAt(i)
+            if (!s.isNullOrBlank()) list.add(s)
+        }
+        handler.post {
+            lastWordLooksTypo = looksTypo && !inDict
+            lastSpellSuggestions = list
+            renderSuggestionChips(list)
+        }
+    }
+
+    override fun onGetSentenceSuggestions(results: Array<out SentenceSuggestionsInfo>?) {
+        val ssi = results?.firstOrNull() ?: return
+        if (ssi.suggestionsCount <= 0) return
+        val info = ssi.getSuggestionsInfoAt(0) ?: return
+        onGetSuggestions(arrayOf(info))
+    }
+
+    private fun requestSpellCheck() {
+        val word = getCurrentWord()
+        if (!autoCorrectEnabled || word.length < 2 || isStretchedWord(word)) {
+            lastCheckedWord = ""
+            lastSpellSuggestions = emptyList()
+            lastWordLooksTypo = false
+            renderSuggestionChips(emptyList())
+            return
+        }
+        lastCheckedWord = word
+        val direct = directTypos[word.lowercase()]
+        if (direct != null) {
+            lastWordLooksTypo = true
+            lastSpellSuggestions = listOf(direct)
+            renderSuggestionChips(lastSpellSuggestions)
+            return
+        }
+        try {
+            if (spellSession == null) initSpellChecker()
+            spellSession?.getSentenceSuggestions(arrayOf(TextInfo(word)), 3)
+        } catch (_: Exception) {}
+    }
+
+    private fun renderSuggestionChips(list: List<String>) {
+        suggestionContainer.removeAllViews()
+        for (s in list) {
+            suggestionContainer.addView(createVipChip(s, false) { replaceCurrentWord(s) })
         }
     }
 
     override fun onCreateInputView(): View {
         loadPrefs()
+        initSpellChecker()
         try { toneGen = ToneGenerator(AudioManager.STREAM_SYSTEM, 75) } catch (_: Exception) {}
 
         bgPhotoView = BackgroundImageView(this)
         keyboardContainer = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
-            setPadding(dp(1), dp(4), dp(1), dp(10))
+            setPadding(0, dp(4), 0, dp(10))
             layoutParams = FrameLayout.LayoutParams(FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.WRAP_CONTENT)
         }
         keyboardContainer.addView(createTopBar())
@@ -227,6 +286,12 @@ class MyKeyboardService : InputMethodService() {
                 "vip_gold" -> intArrayOf(Color.parseColor("#0B0A0D"), Color.parseColor("#040406"))
                 "cyber" -> intArrayOf(Color.parseColor("#110820"), Color.parseColor("#06030D"))
                 "emerald" -> intArrayOf(Color.parseColor("#051510"), Color.parseColor("#020806"))
+                "ruby" -> intArrayOf(Color.parseColor("#1A0509"), Color.parseColor("#0A0204"))
+                "sapphire" -> intArrayOf(Color.parseColor("#050D1F"), Color.parseColor("#020611"))
+                "amethyst" -> intArrayOf(Color.parseColor("#160724"), Color.parseColor("#090212"))
+                "arctic" -> intArrayOf(Color.parseColor("#E2E8F0"), Color.parseColor("#CBD5E1"))
+                "sunset" -> intArrayOf(Color.parseColor("#240B1A"), Color.parseColor("#120612"))
+                "carbon" -> intArrayOf(Color.parseColor("#141416"), Color.parseColor("#09090B"))
                 else -> intArrayOf(Color.parseColor("#111115"), Color.parseColor("#07070A"))
             }
             keyboardContainer.background = GradientDrawable(GradientDrawable.Orientation.TOP_BOTTOM, bgColors)
@@ -237,6 +302,12 @@ class MyKeyboardService : InputMethodService() {
         "vip_gold" -> Color.parseColor("#E5C158")
         "cyber" -> Color.parseColor("#F472B6")
         "emerald" -> Color.parseColor("#10B981")
+        "ruby" -> Color.parseColor("#F43F5E")
+        "sapphire" -> Color.parseColor("#38BDF8")
+        "amethyst" -> Color.parseColor("#C084FC")
+        "arctic" -> Color.parseColor("#0284C7")
+        "sunset" -> Color.parseColor("#FB923C")
+        "carbon" -> Color.parseColor("#EF4444")
         else -> Color.parseColor("#60A5FA")
     }
 
@@ -249,45 +320,24 @@ class MyKeyboardService : InputMethodService() {
 
         if (screenMode == "settings") renderSettingsScreen()
         if (screenMode == "color") renderColorPickerScreen()
-        if (screenMode == "keyboard") {
-            refreshThemeBackground()
-            updatePaintBar()
-        }
+        if (screenMode == "keyboard") { refreshThemeBackground(); updatePaintBar() }
         rootFrame.requestLayout()
     }
 
     private fun createTopBar(): LinearLayout {
         val bar = LinearLayout(this).apply {
-            orientation = LinearLayout.HORIZONTAL
-            gravity = Gravity.CENTER_VERTICAL
-            setPadding(dp(4), dp(2), dp(4), dp(6))
+            orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL
+            setPadding(dp(4), dp(2), dp(4), dp(5))
         }
         val scroll = HorizontalScrollView(this).apply {
             isHorizontalScrollBarEnabled = false
             layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
         }
-        suggestionContainer = LinearLayout(this).apply {
-            orientation = LinearLayout.HORIZONTAL
-            gravity = Gravity.CENTER_VERTICAL
-        }
+        suggestionContainer = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL }
         scroll.addView(suggestionContainer)
         bar.addView(scroll)
-        bar.addView(createVipChip("⚙️ VIP", false) {
-            paintMode = false
-            screenMode = "settings"
-            updateScreenVisibility()
-        })
+        bar.addView(createVipChip("⚙️ VIP", false) { paintMode = false; screenMode = "settings"; updateScreenVisibility() })
         return bar
-    }
-
-    private fun updateSuggestions() {
-        suggestionContainer.removeAllViews()
-        if (!autoCorrectEnabled) return
-        val word = getCurrentWord()
-        if (word.length < 2 || isStretchedWord(word)) return
-        for (s in findSuggestions(word)) {
-            suggestionContainer.addView(createVipChip(s, false) { replaceCurrentWord(s) })
-        }
     }
 
     private fun isStretchedWord(word: String): Boolean {
@@ -296,10 +346,7 @@ class MyKeyboardService : InputMethodService() {
         if (lower[lower.length - 1] == lower[lower.length - 2]) return true
         var run = 1
         for (i in 1 until lower.length) {
-            if (lower[i] == lower[i - 1]) {
-                run++
-                if (run >= 3) return true
-            } else run = 1
+            if (lower[i] == lower[i - 1]) { run++; if (run >= 3) return true } else run = 1
         }
         return false
     }
@@ -321,58 +368,9 @@ class MyKeyboardService : InputMethodService() {
         val finalWord = if (word[0].isUpperCase()) replacement.replaceFirstChar { it.uppercase() } else replacement
         ic.deleteSurroundingText(word.length, 0)
         ic.commitText("$finalWord ", 1)
-        updateSuggestions()
-    }
-
-    private fun findBestAutoCorrect(word: String): String? {
-        if (word.length < 3 || isStretchedWord(word)) return null
-        val lower = word.lowercase()
-        directTypos[lower]?.let { return it }
-        val dict = if (isRussian) ruDict else enDict
-        if (dict.contains(lower)) return null
-
-        var best: String? = null
-        var bestDist = 3
-        for (candidate in dict) {
-            if (abs(candidate.length - lower.length) > 1) continue
-            val d = levenshtein(lower, candidate)
-            if (d in 1 until bestDist) {
-                bestDist = d
-                best = candidate
-            }
-        }
-        val maxAllowed = if (lower.length >= 6) 2 else 1
-        return if (bestDist <= maxAllowed) best else null
-    }
-
-    private fun findSuggestions(word: String): List<String> {
-        val lower = word.lowercase()
-        val result = mutableListOf<String>()
-        directTypos[lower]?.let { result.add(it) }
-        val dict = if (isRussian) ruDict else enDict
-        for (w in dict) {
-            if (w.startsWith(lower) && w != lower && !result.contains(w)) {
-                result.add(w)
-                if (result.size >= 3) return result
-            }
-        }
-        findBestAutoCorrect(lower)?.let { if (!result.contains(it)) result.add(0, it) }
-        return result.take(3)
-    }
-
-    private fun levenshtein(a: String, b: String): Int {
-        val dpArr = IntArray(b.length + 1) { it }
-        for (i in 1..a.length) {
-            var prev = dpArr[0]
-            dpArr[0] = i
-            for (j in 1..b.length) {
-                val temp = dpArr[j]
-                val cost = if (a[i - 1] == b[j - 1]) 0 else 1
-                dpArr[j] = minOf(dpArr[j] + 1, dpArr[j - 1] + 1, prev + cost)
-                prev = temp
-            }
-        }
-        return dpArr[b.length]
+        lastSpellSuggestions = emptyList()
+        lastWordLooksTypo = false
+        renderSuggestionChips(emptyList())
     }
 
     private fun deleteSelectionOrChar() {
@@ -381,80 +379,16 @@ class MyKeyboardService : InputMethodService() {
         if (!selected.isNullOrEmpty()) ic.commitText("", 1) else ic.deleteSurroundingText(1, 0)
     }
 
-    private fun transformTextByFont(raw: String): String {
-        if (fontStyle == "default" || fontStyle == "minecraft") return raw
-        val sb = StringBuilder()
-        for (ch in raw) sb.append(mapCharToFont(ch, fontStyle))
-        return sb.toString()
-    }
-
-    private fun mapCharToFont(ch: Char, style: String): String = when (style) {
-        "fraktur" -> when (ch) {
-            in 'A'..'Z' -> when (ch) {
-                'C' -> "ℭ"; 'H' -> "ℌ"; 'I' -> "ℑ"; 'R' -> "ℜ"; 'Z' -> "ℨ"
-                else -> String(Character.toChars(0x1D504 + (ch - 'A')))
-            }
-            in 'a'..'z' -> String(Character.toChars(0x1D51E + (ch - 'a')))
-            else -> ch.toString()
-        }
-        "script" -> when (ch) {
-            in 'A'..'Z' -> String(Character.toChars(0x1D4D0 + (ch - 'A')))
-            in 'a'..'z' -> String(Character.toChars(0x1D4EA + (ch - 'a')))
-            else -> ch.toString()
-        }
-        "mono" -> when (ch) {
-            in 'A'..'Z' -> String(Character.toChars(0x1D670 + (ch - 'A')))
-            in 'a'..'z' -> String(Character.toChars(0x1D68A + (ch - 'a')))
-            in '0'..'9' -> String(Character.toChars(0x1D7F6 + (ch - '0')))
-            else -> ch.toString()
-        }
-        "double" -> when (ch) {
-            in 'A'..'Z' -> when (ch) {
-                'C' -> "ℂ"; 'H' -> "ℍ"; 'N' -> "ℕ"; 'P' -> "ℙ"; 'Q' -> "ℚ"; 'R' -> "ℝ"; 'Z' -> "ℤ"
-                else -> String(Character.toChars(0x1D538 + (ch - 'A')))
-            }
-            in 'a'..'z' -> String(Character.toChars(0x1D552 + (ch - 'a')))
-            in '0'..'9' -> String(Character.toChars(0x1D7D8 + (ch - '0')))
-            else -> ch.toString()
-        }
-        "bold_serif" -> when (ch) {
-            in 'A'..'Z' -> String(Character.toChars(0x1D400 + (ch - 'A')))
-            in 'a'..'z' -> String(Character.toChars(0x1D41A + (ch - 'a')))
-            in '0'..'9' -> String(Character.toChars(0x1D7CE + (ch - '0')))
-            else -> ch.toString()
-        }
-        "bubble" -> when (ch) {
-            in 'A'..'Z' -> (0x24B6 + (ch - 'A')).toChar().toString()
-            in 'a'..'z' -> (0x24D0 + (ch - 'a')).toChar().toString()
-            '0' -> "⓪"
-            in '1'..'9' -> (0x2460 + (ch - '1')).toChar().toString()
-            else -> ch.toString()
-        }
-        "wide" -> if (ch in '!'..'~') (0xFF01 + (ch - '!')).toChar().toString() else ch.toString()
-        else -> ch.toString()
-    }
-
     private fun updatePaintBar() {
         paintBottomBar.removeAllViews()
-        if (!paintMode) {
-            paintBottomBar.visibility = View.GONE
-            return
-        }
+        if (!paintMode) { paintBottomBar.visibility = View.GONE; return }
         paintBottomBar.visibility = View.VISIBLE
         val preview = View(this).apply {
-            background = GradientDrawable().apply {
-                shape = GradientDrawable.OVAL
-                setColor(selectedPaintColor)
-                setStroke(dp(2), Color.WHITE)
-            }
+            background = GradientDrawable().apply { shape = GradientDrawable.OVAL; setColor(selectedPaintColor); setStroke(dp(2), Color.WHITE) }
             layoutParams = LinearLayout.LayoutParams(dp(32), dp(32)).apply { setMargins(dp(4), 0, dp(8), 0) }
         }
-        val changeBtn = createVipActionButton("Цвет", Color.parseColor("#27272A"), Color.parseColor("#52525B")) {
-            screenMode = "color"; updateScreenVisibility()
-        }.apply { layoutParams = LinearLayout.LayoutParams(0, dp(44), 1f).apply { setMargins(dp(3), 0, dp(3), 0) } }
-        val doneBtn = createVipActionButton("Готово", Color.parseColor("#16A34A"), Color.parseColor("#4ADE80")) {
-            paintMode = false; updatePaintBar()
-        }.apply { layoutParams = LinearLayout.LayoutParams(0, dp(44), 1.5f).apply { setMargins(dp(3), 0, dp(3), 0) } }
+        val changeBtn = createVipActionButton("Цвет", Color.parseColor("#27272A"), Color.parseColor("#52525B")) { screenMode = "color"; updateScreenVisibility() }.apply { layoutParams = LinearLayout.LayoutParams(0, dp(44), 1f).apply { setMargins(dp(3), 0, dp(3), 0) } }
+        val doneBtn = createVipActionButton("Готово", Color.parseColor("#16A34A"), Color.parseColor("#4ADE80")) { paintMode = false; updatePaintBar() }.apply { layoutParams = LinearLayout.LayoutParams(0, dp(44), 1.5f).apply { setMargins(dp(3), 0, dp(3), 0) } }
         paintBottomBar.addView(preview); paintBottomBar.addView(changeBtn); paintBottomBar.addView(doneBtn)
     }
 
@@ -463,7 +397,12 @@ class MyKeyboardService : InputMethodService() {
         val scroll = ScrollView(this).apply { layoutParams = LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, dp(340)) }
         val list = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
 
-        list.addView(createVipCard("Темы оформления", listOf("VIP Золото" to "vip_gold", "Обсидиан" to "vip_dark", "Киберпанк" to "cyber", "Изумруд" to "emerald", "Своё фото" to "custom"), themeName) {
+        list.addView(createVipCard("Темы оформления", listOf(
+            "VIP Золото" to "vip_gold", "Рубин" to "ruby", "Сапфир" to "sapphire",
+            "Аметист" to "amethyst", "Изумруд" to "emerald", "Киберпанк" to "cyber",
+            "Закат" to "sunset", "Карбон" to "carbon", "Арктика" to "arctic",
+            "Обсидиан" to "vip_dark", "Своё фото" to "custom"
+        ), themeName) {
             if (it == "custom") openGalleryPicker() else { themeName = it; savePref("theme", it); refreshThemeBackground(); renderKeys(); renderSettingsScreen() }
         })
 
@@ -471,7 +410,11 @@ class MyKeyboardService : InputMethodService() {
         photoRow.addView(createVipActionButton("Загрузить фото из галереи", Color.parseColor("#141418"), getThemeAccent()) { openGalleryPicker() }.apply { layoutParams = LinearLayout.LayoutParams(0, dp(44), 1f) })
         list.addView(photoRow)
 
-        list.addView(createVipCard("Шрифт (Unicode + Стиль)", listOf("Обычный" to "default", "𝔊𝔬𝔱𝔥𝔦𝔠" to "fraktur", "𝓢𝓬𝓻𝓲𝓹𝓽" to "script", "𝙼𝚘𝚗𝚘" to "mono", "𝔻𝕠𝕦𝕓𝕝𝕖" to "double", "𝐁𝐨𝐥𝐝" to "bold_serif", "Ⓑⓤⓑⓑⓛⓔ" to "bubble", "Ｗｉｄｅ" to "wide", "Minecraft" to "minecraft"), fontStyle) {
+        list.addView(createVipCard("Шрифт клавиатуры (RU + EN)", listOf(
+            "Обычный" to "default", "Minecraft" to "minecraft", "Serif Жирный" to "serif_bold",
+            "Курсив" to "italic", "Моно" to "mono", "Тонкий" to "thin",
+            "Сжатый" to "condensed", "Широкий" to "wide", "Наклонный" to "slant", "Неон-тень" to "neon_shadow"
+        ), fontStyle) {
             fontStyle = it; savePref("fontStyle", it); renderKeys(); renderSettingsScreen()
         })
 
@@ -487,7 +430,7 @@ class MyKeyboardService : InputMethodService() {
             bgEffect = it; savePref("bgEffect", it); effectView.setEffect(it); renderSettingsScreen()
         })
 
-        list.addView(createVipCard("Автоисправление", listOf("Включено" to "on", "Выключено" to "off"), if (autoCorrectEnabled) "on" else "off") {
+        list.addView(createVipCard("Автоисправление (Все слова)", listOf("Включено" to "on", "Выключено" to "off"), if (autoCorrectEnabled) "on" else "off") {
             autoCorrectEnabled = (it == "on"); savePref("autoCorrect", it); renderSettingsScreen()
         })
 
@@ -515,36 +458,24 @@ class MyKeyboardService : InputMethodService() {
 
     private fun renderColorPickerScreen() {
         colorPickerScreen.removeAllViews()
-        val wheel = ColorWheelView(this).apply {
-            layoutParams = LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, dp(250))
-            setInitialColor(selectedPaintColor)
-        }
-        val slider = BrightnessSliderView(this).apply {
-            layoutParams = LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, dp(38)).apply { setMargins(dp(16), dp(4), dp(16), dp(12)) }
-        }
+        val wheel = ColorWheelView(this).apply { layoutParams = LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, dp(250)); setInitialColor(selectedPaintColor) }
+        val slider = BrightnessSliderView(this).apply { layoutParams = LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, dp(38)).apply { setMargins(dp(16), dp(4), dp(16), dp(12)) } }
         wheel.onColorChanged = { color, pure -> selectedPaintColor = color; slider.setBaseColor(pure) }
         slider.onBrightnessChanged = { wheel.setBrightness(it) }
-
         val btnRow = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
         btnRow.addView(createVipActionButton("Назад", Color.parseColor("#18181B"), Color.parseColor("#3F3F46")) { screenMode = "settings"; updateScreenVisibility() }.apply { layoutParams = LinearLayout.LayoutParams(0, dp(46), 1f).apply { setMargins(0, 0, dp(4), 0) } })
         btnRow.addView(createVipActionButton("Красить клавиши", Color.parseColor("#16A34A"), Color.parseColor("#4ADE80")) { paintMode = true; screenMode = "keyboard"; updateScreenVisibility() }.apply { layoutParams = LinearLayout.LayoutParams(0, dp(46), 1.6f).apply { setMargins(dp(4), 0, 0, 0) } })
-
         colorPickerScreen.addView(wheel); colorPickerScreen.addView(slider); colorPickerScreen.addView(btnRow)
     }
 
     private fun createVipCard(title: String, options: List<Pair<String, String>>, current: String, onSelect: (String) -> Unit): LinearLayout {
         val card = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
-            background = GradientDrawable(GradientDrawable.Orientation.TOP_BOTTOM, intArrayOf(Color.parseColor("#121218"), Color.parseColor("#0A0A0E"))).apply {
-                cornerRadius = dp(16).toFloat(); setStroke(dp(1), Color.parseColor("#2A2A34"))
-            }
+            background = GradientDrawable(GradientDrawable.Orientation.TOP_BOTTOM, intArrayOf(Color.parseColor("#121218"), Color.parseColor("#0A0A0E"))).apply { cornerRadius = dp(16).toFloat(); setStroke(dp(1), Color.parseColor("#2A2A34")) }
             setPadding(dp(10), dp(8), dp(10), dp(10))
             layoutParams = LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT).apply { setMargins(0, 0, 0, dp(8)) }
         }
-        card.addView(TextView(this).apply {
-            text = title; setTextColor(Color.parseColor("#E4E4E7")); typeface = Typeface.DEFAULT_BOLD
-            setTextSize(TypedValue.COMPLEX_UNIT_SP, 12f); setPadding(dp(2), 0, 0, dp(6))
-        })
+        card.addView(TextView(this).apply { text = title; setTextColor(Color.parseColor("#E4E4E7")); typeface = Typeface.DEFAULT_BOLD; setTextSize(TypedValue.COMPLEX_UNIT_SP, 12f); setPadding(dp(2), 0, 0, dp(6)) })
         val scroll = HorizontalScrollView(this).apply { isHorizontalScrollBarEnabled = false }
         val items = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
         for ((name, value) in options) items.addView(createVipChip(name, current == value) { onSelect(value) })
@@ -584,10 +515,10 @@ class MyKeyboardService : InputMethodService() {
         if (!isSymbols) {
             val numLayout = LinearLayout(this).apply {
                 orientation = LinearLayout.HORIZONTAL
-                layoutParams = LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, dp(46)).apply { setMargins(0, dp(2), 0, dp(3)) }
+                layoutParams = LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, dp(48)).apply { setMargins(0, dp(1), 0, dp(2)) }
             }
             for (n in numRow) {
-                val btn = createKeyButton(n, transformTextByFont(n), 1f, false, true)
+                val btn = createKeyButton(n, n, 1f, false, true)
                 activeButtons.add(n to btn); numLayout.addView(btn)
             }
             keysContainer.addView(numLayout)
@@ -597,16 +528,16 @@ class MyKeyboardService : InputMethodService() {
         for (row in rows) {
             val rowLayout = LinearLayout(this).apply {
                 orientation = LinearLayout.HORIZONTAL
-                layoutParams = LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, dp(64)).apply { setMargins(0, dp(2), 0, dp(2)) }
+                layoutParams = LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, dp(68)).apply { setMargins(0, dp(1), 0, dp(1)) }
             }
             for (key in row) {
                 val display = when {
                     key == "⇧" -> if (isCapsLocked) "⇪" else if (isCaps) "⬆" else "⇧"
-                    key.length == 1 && !isSymbols -> transformTextByFont(if (isCaps) key.uppercase() else key)
+                    key.length == 1 && !isSymbols -> if (isCaps) key.uppercase() else key
                     else -> key
                 }
                 val isSpec = key == "⇧" || key == "⌫"
-                val btn = createKeyButton(key, display, if (isSpec) 1.25f else 1f, isSpec, false)
+                val btn = createKeyButton(key, display, if (isSpec) 1.05f else 1f, isSpec, false)
                 activeButtons.add(key to btn); rowLayout.addView(btn)
             }
             keysContainer.addView(rowLayout)
@@ -614,15 +545,15 @@ class MyKeyboardService : InputMethodService() {
 
         val bottomRow = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
-            layoutParams = LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, dp(60)).apply { setMargins(0, dp(3), 0, dp(2)) }
+            layoutParams = LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, dp(62)).apply { setMargins(0, dp(2), 0, dp(2)) }
         }
         val bItems = listOf(
-            Triple("123", if (isSymbols) "АБВ" else "123", 1.25f to true),
+            Triple("123", if (isSymbols) "АБВ" else "123", 1.2f to true),
             Triple("🌐", "🌐", 1.0f to true),
             Triple(",", ",", 0.9f to false),
-            Triple(" ", if (isRussian) "Русский ⇄" else "English ⇄", 3.7f to false),
+            Triple(" ", if (isRussian) "Русский ⇄" else "English ⇄", 3.8f to false),
             Triple(".", ".", 0.9f to false),
-            Triple("↵", "↵", 1.45f to true)
+            Triple("↵", "↵", 1.4f to true)
         )
         for ((id, lbl, wf) in bItems) {
             val btn = createKeyButton(id, lbl, wf.first, wf.second, false)
@@ -633,11 +564,8 @@ class MyKeyboardService : InputMethodService() {
 
     private fun updateLabelsOnly() {
         for ((keyId, btn) in activeButtons) {
-            if (keyId == "⇧") {
-                btn.text = if (isCapsLocked) "⇪" else if (isCaps) "⬆" else "⇧"
-            } else if (!isSymbols && keyId.length == 1 && keyId[0].isLetter()) {
-                btn.text = transformTextByFont(if (isCaps) keyId.uppercase() else keyId)
-            }
+            if (keyId == "⇧") btn.text = if (isCapsLocked) "⇪" else if (isCaps) "⬆" else "⇧"
+            else if (!isSymbols && keyId.length == 1 && keyId[0].isLetter()) btn.text = if (isCaps) keyId.uppercase() else keyId
         }
     }
 
@@ -653,6 +581,12 @@ class MyKeyboardService : InputMethodService() {
             "vip_gold" -> Triple(Color.parseColor(if (isSpecial) "#2B2518" else "#222128"), Color.parseColor(if (isSpecial) "#18140C" else "#121216"), Color.parseColor(if (isSpecial) "#B8963B" else "#383326"))
             "cyber" -> Triple(Color.parseColor(if (isSpecial) "#35164D" else "#231533"), Color.parseColor(if (isSpecial) "#1E0B2E" else "#130B1D"), Color.parseColor(if (isSpecial) "#F472B6" else "#472466"))
             "emerald" -> Triple(Color.parseColor(if (isSpecial) "#113D2E" else "#0F2920"), Color.parseColor(if (isSpecial) "#082118" else "#081712"), Color.parseColor(if (isSpecial) "#10B981" else "#1E4D3B"))
+            "ruby" -> Triple(Color.parseColor(if (isSpecial) "#4C0D19" else "#2D0B12"), Color.parseColor(if (isSpecial) "#2B060D" else "#190509"), Color.parseColor(if (isSpecial) "#F43F5E" else "#5C1624"))
+            "sapphire" -> Triple(Color.parseColor(if (isSpecial) "#0E2A4D" else "#0B1D36"), Color.parseColor(if (isSpecial) "#07182E" else "#061121"), Color.parseColor(if (isSpecial) "#38BDF8" else "#1E3A5F"))
+            "amethyst" -> Triple(Color.parseColor(if (isSpecial) "#3B1359" else "#250E38"), Color.parseColor(if (isSpecial) "#210933" else "#140721"), Color.parseColor(if (isSpecial) "#C084FC" else "#4C1D70"))
+            "arctic" -> Triple(Color.parseColor(if (isSpecial) "#CBD5E1" else "#FFFFFF"), Color.parseColor(if (isSpecial) "#94A3B8" else "#F1F5F9"), Color.parseColor("#94A3B8"))
+            "sunset" -> Triple(Color.parseColor(if (isSpecial) "#4D1D2B" else "#331424"), Color.parseColor(if (isSpecial) "#2E0E18" else "#1D0A14"), Color.parseColor(if (isSpecial) "#FB923C" else "#6B243B"))
+            "carbon" -> Triple(Color.parseColor(if (isSpecial) "#2A2A2E" else "#1E1E22"), Color.parseColor(if (isSpecial) "#18181B" else "#121215"), Color.parseColor(if (isSpecial) "#EF4444" else "#323238"))
             else -> Triple(Color.parseColor(if (isSpecial) "#34343F" else "#25252E"), Color.parseColor(if (isSpecial) "#212129" else "#16161C"), Color.parseColor("#40404D"))
         }
     }
@@ -664,16 +598,22 @@ class MyKeyboardService : InputMethodService() {
         val botColor = if (saved != null) blendColors(saved, Color.BLACK, 0.25f) else defBot
 
         val bg = GradientDrawable(GradientDrawable.Orientation.TOP_BOTTOM, intArrayOf(topColor, botColor)).apply {
-            cornerRadius = dp(10).toFloat(); setStroke(dp(1), defStroke)
+            cornerRadius = dp(8).toFloat(); setStroke(1, defStroke)
+        }
+
+        val textColor = when {
+            keyId == " " -> if (themeName == "arctic") Color.parseColor("#475569") else Color.parseColor("#A1A1AA")
+            themeName == "arctic" && saved == null -> Color.parseColor("#0F172A")
+            else -> Color.WHITE
         }
 
         val btn = Button(this).apply {
             text = label; isAllCaps = false; stateListAnimator = null; isHapticFeedbackEnabled = true
-            setTextColor(if (keyId == " ") Color.parseColor("#A1A1AA") else Color.WHITE)
-            setTextSize(TypedValue.COMPLEX_UNIT_SP, when { keyId == " " -> 14f; isNumberRow -> 17f; fontStyle == "minecraft" -> 18f; else -> 21f })
+            setTextColor(textColor)
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, when { keyId == " " -> 14f; isNumberRow -> 18f; fontStyle == "minecraft" -> 19f; else -> 23f })
             gravity = Gravity.CENTER; background = bg; setPadding(0, 0, 0, 0)
             applyVisualFont(this)
-            layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.MATCH_PARENT, weight).apply { setMargins(dp(1), 0, dp(1), 0) }
+            layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.MATCH_PARENT, weight).apply { setMargins(1, 0, 1, 0) }
         }
 
         var spaceDownX = 0f; var spaceSwiped = false
@@ -688,7 +628,8 @@ class MyKeyboardService : InputMethodService() {
                     }
                     MotionEvent.ACTION_MOVE -> {
                         if (!spaceSwiped && abs(event.x - spaceDownX) > dp(38)) {
-                            spaceSwiped = true; triggerFeedback(v); isSymbols = false; isRussian = !isRussian; renderKeys()
+                            spaceSwiped = true; triggerFeedback(v); isSymbols = false; isRussian = !isRussian
+                            initSpellChecker(); renderKeys()
                         }
                         return@setOnTouchListener true
                     }
@@ -712,7 +653,7 @@ class MyKeyboardService : InputMethodService() {
                     playPressEffect(v, bg, curTop, curBot, defStroke)
                     if (keyId == "⌫") {
                         isDeleting = true; deleteStartTime = System.currentTimeMillis()
-                        deleteSelectionOrChar(); updateSuggestions()
+                        deleteSelectionOrChar(); requestSpellCheck()
                         handler.removeCallbacks(deleteRunnable); handler.postDelayed(deleteRunnable, 100L)
                     } else handleKey(keyId)
                     true
@@ -731,33 +672,33 @@ class MyKeyboardService : InputMethodService() {
         if (pressAnim == "none") return
         when (pressAnim) {
             "rainbow" -> ValueAnimator.ofFloat(0f, 360f).apply {
-                duration = 380L
+                duration = 420L
                 addUpdateListener { a ->
-                    val r = Color.HSVToColor(floatArrayOf(a.animatedValue as Float, 0.85f, 1f))
+                    val r = Color.HSVToColor(floatArrayOf(a.animatedValue as Float, 0.9f, 1f))
                     bg.colors = intArrayOf(r, blendColors(r, Color.BLACK, 0.2f)); bg.setStroke(dp(2), Color.WHITE)
                 }
                 addListener(object : AnimatorListenerAdapter() {
-                    override fun onAnimationEnd(animation: Animator) { bg.colors = intArrayOf(baseTop, baseBot); bg.setStroke(dp(1), baseStroke) }
+                    override fun onAnimationEnd(animation: Animator) { bg.colors = intArrayOf(baseTop, baseBot); bg.setStroke(1, baseStroke) }
                 })
             }.start()
             "neon", "gold" -> {
                 val c0 = if (pressAnim == "gold") Color.parseColor("#FACC15") else getThemeAccent()
                 ValueAnimator.ofArgb(c0, baseTop).apply {
-                    duration = 280L
+                    duration = 320L
                     addUpdateListener { a -> val c = a.animatedValue as Int; bg.colors = intArrayOf(c, blendColors(c, Color.BLACK, 0.25f)); bg.setStroke(dp(2), c0) }
                     addListener(object : AnimatorListenerAdapter() {
-                        override fun onAnimationEnd(animation: Animator) { bg.colors = intArrayOf(baseTop, baseBot); bg.setStroke(dp(1), baseStroke) }
+                        override fun onAnimationEnd(animation: Animator) { bg.colors = intArrayOf(baseTop, baseBot); bg.setStroke(1, baseStroke) }
                     })
                 }.start()
             }
             "glitch" -> {
                 bg.colors = intArrayOf(Color.CYAN, Color.MAGENTA); bg.setStroke(dp(2), Color.WHITE)
-                handler.postDelayed({ bg.colors = intArrayOf(baseTop, baseBot); bg.setStroke(dp(1), baseStroke) }, 110L)
+                handler.postDelayed({ bg.colors = intArrayOf(baseTop, baseBot); bg.setStroke(1, baseStroke) }, 140L)
             }
             else -> {
-                val hi = blendColors(baseTop, Color.WHITE, if (pressAnim == "flash") 0.55f else 0.25f)
+                val hi = blendColors(baseTop, Color.WHITE, if (pressAnim == "flash") 0.65f else 0.32f)
                 ValueAnimator.ofArgb(hi, baseTop).apply {
-                    duration = if (pressAnim == "flash") 260L else 200L
+                    duration = if (pressAnim == "flash") 280L else 220L
                     addUpdateListener { bg.colors = intArrayOf(it.animatedValue as Int, baseBot) }
                     addListener(object : AnimatorListenerAdapter() {
                         override fun onAnimationEnd(animation: Animator) { bg.colors = intArrayOf(baseTop, baseBot) }
@@ -769,13 +710,13 @@ class MyKeyboardService : InputMethodService() {
         v.animate().cancel()
         v.rotation = 0f; v.rotationY = 0f; v.translationX = 0f
         when (pressAnim) {
-            "smooth", "rainbow", "neon", "gold" -> { v.scaleX = 0.88f; v.scaleY = 0.88f; v.animate().scaleX(1f).scaleY(1f).setDuration(180L).setInterpolator(DecelerateInterpolator()).start() }
-            "bounce" -> { v.scaleX = 0.80f; v.scaleY = 0.80f; v.animate().scaleX(1f).scaleY(1f).setDuration(260L).setInterpolator(OvershootInterpolator(2.5f)).start() }
-            "pulse" -> { v.scaleX = 1.16f; v.scaleY = 1.16f; v.animate().scaleX(1f).scaleY(1f).setDuration(200L).setInterpolator(DecelerateInterpolator()).start() }
-            "jelly" -> { v.scaleX = 1.22f; v.scaleY = 0.78f; v.animate().scaleX(1f).scaleY(1f).setDuration(280L).setInterpolator(OvershootInterpolator(3f)).start() }
-            "flip" -> { v.rotationY = -55f; v.animate().rotationY(0f).setDuration(240L).setInterpolator(DecelerateInterpolator()).start() }
-            "shake", "glitch" -> { v.translationX = dp(4).toFloat(); v.animate().translationX(0f).setDuration(150L).setInterpolator(OvershootInterpolator(5f)).start() }
-            "pop" -> { v.scaleX = 1.28f; v.scaleY = 1.28f; v.alpha = 0.6f; v.animate().scaleX(1f).scaleY(1f).alpha(1f).setDuration(200L).setInterpolator(DecelerateInterpolator()).start() }
+            "smooth", "rainbow", "neon", "gold" -> { v.scaleX = 0.84f; v.scaleY = 0.84f; v.animate().scaleX(1f).scaleY(1f).setDuration(200L).setInterpolator(DecelerateInterpolator()).start() }
+            "bounce" -> { v.scaleX = 0.74f; v.scaleY = 0.74f; v.animate().scaleX(1f).scaleY(1f).setDuration(280L).setInterpolator(OvershootInterpolator(3f)).start() }
+            "pulse" -> { v.scaleX = 1.24f; v.scaleY = 1.24f; v.animate().scaleX(1f).scaleY(1f).setDuration(220L).setInterpolator(DecelerateInterpolator()).start() }
+            "jelly" -> { v.scaleX = 1.30f; v.scaleY = 0.72f; v.animate().scaleX(1f).scaleY(1f).setDuration(300L).setInterpolator(OvershootInterpolator(3.5f)).start() }
+            "flip" -> { v.rotationY = -70f; v.animate().rotationY(0f).setDuration(260L).setInterpolator(DecelerateInterpolator()).start() }
+            "shake", "glitch" -> { v.translationX = dp(6).toFloat(); v.animate().translationX(0f).setDuration(170L).setInterpolator(OvershootInterpolator(6f)).start() }
+            "pop" -> { v.scaleX = 1.36f; v.scaleY = 1.36f; v.alpha = 0.55f; v.animate().scaleX(1f).scaleY(1f).alpha(1f).setDuration(220L).setInterpolator(DecelerateInterpolator()).start() }
         }
     }
 
@@ -794,23 +735,17 @@ class MyKeyboardService : InputMethodService() {
                 else @Suppress("DEPRECATION") (getSystemService(Context.VIBRATOR_SERVICE) as Vibrator)
                 if (vib.hasVibrator()) {
                     if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-                        val attrs = VibrationAttributes.Builder().setUsage(VibrationAttributes.USAGE_TOUCH).build()
-                        vib.vibrate(VibrationEffect.createOneShot(ms, amp), attrs)
+                        vib.vibrate(VibrationEffect.createOneShot(ms, amp), VibrationAttributes.Builder().setUsage(VibrationAttributes.USAGE_TOUCH).build())
                     } else if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
                         @Suppress("DEPRECATION")
-                        val attrs = AudioAttributes.Builder().setUsage(AudioAttributes.USAGE_ASSISTANCE_SONIFICATION).build()
-                        @Suppress("DEPRECATION")
-                        vib.vibrate(VibrationEffect.createOneShot(ms, amp), attrs)
+                        vib.vibrate(VibrationEffect.createOneShot(ms, amp), AudioAttributes.Builder().setUsage(AudioAttributes.USAGE_ASSISTANCE_SONIFICATION).build())
                     } else {
-                        @Suppress("DEPRECATION")
-                        vib.vibrate(ms)
+                        @Suppress("DEPRECATION") vib.vibrate(ms)
                     }
                     vibrated = true
                 }
             } catch (_: Exception) {}
-            if (!vibrated) {
-                v?.performHapticFeedback(HapticFeedbackConstants.KEYBOARD_TAP, HapticFeedbackConstants.FLAG_IGNORE_VIEW_SETTING)
-            }
+            if (!vibrated) v?.performHapticFeedback(HapticFeedbackConstants.KEYBOARD_TAP, HapticFeedbackConstants.FLAG_IGNORE_VIEW_SETTING)
         }
         if (soundMode != "off") {
             try {
@@ -825,12 +760,20 @@ class MyKeyboardService : InputMethodService() {
     }
 
     private fun applyVisualFont(btn: Button) {
-        btn.setShadowLayer(0f, 0f, 0f, Color.TRANSPARENT); btn.letterSpacing = 0f
+        btn.setShadowLayer(0f, 0f, 0f, Color.TRANSPARENT)
+        btn.letterSpacing = 0f
+        btn.paint.textSkewX = 0f
+        btn.paintFlags = btn.paintFlags and Paint.UNDERLINE_TEXT_FLAG.inv()
         when (fontStyle) {
-            "minecraft" -> { btn.typeface = Typeface.create(Typeface.MONOSPACE, Typeface.BOLD); btn.setShadowLayer(0.5f, 4f, 4f, Color.BLACK); btn.letterSpacing = 0.08f }
-            "script" -> btn.typeface = Typeface.create(Typeface.SERIF, Typeface.BOLD_ITALIC)
-            "fraktur", "bold_serif" -> btn.typeface = Typeface.create(Typeface.SERIF, Typeface.BOLD)
+            "minecraft" -> { btn.typeface = Typeface.create(Typeface.MONOSPACE, Typeface.BOLD); btn.setShadowLayer(0.5f, 5f, 5f, Color.BLACK); btn.letterSpacing = 0.08f }
+            "serif_bold" -> btn.typeface = Typeface.create(Typeface.SERIF, Typeface.BOLD)
+            "italic" -> btn.typeface = Typeface.create(Typeface.SERIF, Typeface.BOLD_ITALIC)
             "mono" -> btn.typeface = Typeface.MONOSPACE
+            "thin" -> btn.typeface = Typeface.create("sans-serif-thin", Typeface.NORMAL)
+            "condensed" -> btn.typeface = Typeface.create("sans-serif-condensed", Typeface.BOLD)
+            "wide" -> { btn.typeface = Typeface.create(Typeface.SANS_SERIF, Typeface.BOLD); btn.letterSpacing = 0.16f }
+            "slant" -> { btn.typeface = Typeface.DEFAULT_BOLD; btn.paint.textSkewX = -0.30f }
+            "neon_shadow" -> { btn.typeface = Typeface.DEFAULT_BOLD; btn.setShadowLayer(12f, 0f, 0f, getThemeAccent()) }
             else -> btn.typeface = Typeface.DEFAULT
         }
     }
@@ -847,34 +790,34 @@ class MyKeyboardService : InputMethodService() {
         val ic = currentInputConnection ?: return
         when (key) {
             "123" -> { isSymbols = !isSymbols; handler.postDelayed({ renderKeys() }, 90L) }
-            "🌐" -> { isSymbols = false; isRussian = !isRussian; handler.postDelayed({ renderKeys() }, 90L) }
+            "🌐" -> { isSymbols = false; isRussian = !isRussian; initSpellChecker(); handler.postDelayed({ renderKeys() }, 90L) }
             " " -> {
                 if (autoCorrectEnabled) {
-                    val fixed = findBestAutoCorrect(getCurrentWord())
-                    if (fixed != null) { replaceCurrentWord(fixed); return }
+                    val word = getCurrentWord()
+                    if (word.length >= 2 && !isStretchedWord(word)) {
+                        val direct = directTypos[word.lowercase()]
+                        if (direct != null) { replaceCurrentWord(direct); return }
+                        if (word == lastCheckedWord && lastWordLooksTypo && lastSpellSuggestions.isNotEmpty()) {
+                            replaceCurrentWord(lastSpellSuggestions[0]); return
+                        }
+                    }
                 }
-                ic.commitText(" ", 1); updateSuggestions()
+                ic.commitText(" ", 1); requestSpellCheck()
             }
-            "↵" -> { ic.sendKeyEvent(KeyEvent(KeyEvent.ACTION_DOWN, KeyEvent.KEYCODE_ENTER)); ic.sendKeyEvent(KeyEvent(KeyEvent.ACTION_UP, KeyEvent.KEYCODE_ENTER)); updateSuggestions() }
+            "↵" -> { ic.sendKeyEvent(KeyEvent(KeyEvent.ACTION_DOWN, KeyEvent.KEYCODE_ENTER)); ic.sendKeyEvent(KeyEvent(KeyEvent.ACTION_UP, KeyEvent.KEYCODE_ENTER)); requestSpellCheck() }
             "⇧" -> {
                 val now = System.currentTimeMillis()
-                if (isCapsLocked) {
-                    isCapsLocked = false
-                    isCaps = false
-                } else if (isCaps && (now - lastShiftTapTime) < 400L) {
-                    isCapsLocked = true
-                    isCaps = true
-                } else {
-                    isCaps = !isCaps
-                }
+                if (isCapsLocked) { isCapsLocked = false; isCaps = false }
+                else if (isCaps && (now - lastShiftTapTime) < 400L) { isCapsLocked = true; isCaps = true }
+                else isCaps = !isCaps
                 lastShiftTapTime = now
                 updateLabelsOnly()
             }
             else -> {
                 val raw = if (isCaps && !isSymbols && key.length == 1) key.uppercase() else key
-                ic.commitText(if (!isSymbols && key.length == 1) transformTextByFont(raw) else raw, 1)
+                ic.commitText(raw, 1)
                 if (isCaps && !isCapsLocked) { isCaps = false; updateLabelsOnly() }
-                updateSuggestions()
+                requestSpellCheck()
             }
         }
     }
