@@ -31,11 +31,6 @@ import android.view.ViewGroup
 import android.view.animation.DecelerateInterpolator
 import android.view.animation.OvershootInterpolator
 import android.view.inputmethod.EditorInfo
-import android.view.textservice.SentenceSuggestionsInfo
-import android.view.textservice.SpellCheckerSession
-import android.view.textservice.SuggestionsInfo
-import android.view.textservice.TextInfo
-import android.view.textservice.TextServicesManager
 import android.widget.Button
 import android.widget.FrameLayout
 import android.widget.HorizontalScrollView
@@ -43,10 +38,10 @@ import android.widget.LinearLayout
 import android.widget.ScrollView
 import android.widget.TextView
 import java.io.File
-import java.util.Locale
 import kotlin.math.abs
+import kotlin.math.hypot
 
-class MyKeyboardService : InputMethodService(), SpellCheckerSession.SpellCheckerSessionListener {
+class MyKeyboardService : InputMethodService() {
 
     private var isRussian = true
     private var isCaps = false
@@ -57,9 +52,10 @@ class MyKeyboardService : InputMethodService(), SpellCheckerSession.SpellChecker
     private var paintMode = false
     private var selectedPaintColor = Color.parseColor("#D4AF37")
 
-    private var pressAnim = "rainbow"
+    private var pressAnim = "samsung_wave"
+    private var wavePalette = "cyan_green"
     private var bgEffect = "none"
-    private var fontStyle = "default"
+    private var fontStyle = "lux_light"
     private var vibroMode = "medium"
     private var soundMode = "standard"
     private var themeName = "vip_gold"
@@ -74,24 +70,25 @@ class MyKeyboardService : InputMethodService(), SpellCheckerSession.SpellChecker
     private lateinit var settingsScreen: LinearLayout
     private lateinit var colorPickerScreen: LinearLayout
     private lateinit var effectView: EffectOverlayView
+    private lateinit var touchFxView: TouchWaveAndSwipeView
 
     private val activeButtons = mutableListOf<Pair<String, Button>>()
     private var toneGen: ToneGenerator? = null
-    private var spellSession: SpellCheckerSession? = null
-    private var lastCheckedWord = ""
-    private var lastSpellSuggestions = listOf<String>()
-    private var lastWordLooksTypo = false
-
     private val handler = Handler(Looper.getMainLooper())
     private var deleteStartTime = 0L
     private var isDeleting = false
+
+    private var swipeActive = false
+    private var swipeStartX = 0f
+    private var swipeStartY = 0f
+    private val swipeBuffer = StringBuilder()
 
     private val deleteRunnable = object : Runnable {
         override fun run() {
             if (!isDeleting) return
             deleteSelectionOrChar()
             triggerFeedback(null)
-            requestSpellCheck()
+            updateT9Bar()
             val elapsed = System.currentTimeMillis() - deleteStartTime
             val delay = when {
                 elapsed < 500L -> 100L
@@ -116,8 +113,8 @@ class MyKeyboardService : InputMethodService(), SpellCheckerSession.SpellChecker
     )
     private val symRows = listOf(
         listOf("1", "2", "3", "4", "5", "6", "7", "8", "9", "0"),
-        listOf("@", "#", "$", "_", "&", "-", "+", "(", ")", "/"),
-        listOf("*", "\"", "'", ":", ";", "!", "?", ",", ".", "⌫")
+        listOf("@", "#", "%", "_", "&", "-", "+", "(", ")", "/"),
+        listOf("<", ">", "=", "*", "\"", "'", ":", ";", "!", "?", "⌫")
     )
 
     override fun onEvaluateFullscreenMode(): Boolean = false
@@ -125,89 +122,20 @@ class MyKeyboardService : InputMethodService(), SpellCheckerSession.SpellChecker
     override fun onStartInputView(info: EditorInfo?, restarting: Boolean) {
         super.onStartInputView(info, restarting)
         loadPrefs()
-        initSpellChecker()
         refreshThemeBackground()
         if (screenMode == "keyboard") {
             renderKeys()
-            requestSpellCheck()
+            updateT9Bar()
         }
     }
 
     override fun onDestroy() {
         super.onDestroy()
-        try { spellSession?.close() } catch (_: Exception) {}
         try { toneGen?.release() } catch (_: Exception) {}
-    }
-
-    private fun initSpellChecker() {
-        try {
-            spellSession?.close()
-            val tsm = getSystemService(Context.TEXT_SERVICES_MANAGER_SERVICE) as? TextServicesManager
-            val loc = if (isRussian) Locale("ru", "RU") else Locale.US
-            spellSession = tsm?.newSpellCheckerSession(null, loc, this, false)
-                ?: tsm?.newSpellCheckerSession(null, null, this, true)
-        } catch (_: Exception) {
-            spellSession = null
-        }
-    }
-
-    override fun onGetSuggestions(results: Array<out SuggestionsInfo>?) {
-        val info = results?.firstOrNull() ?: return
-        val attr = info.suggestionsAttributes
-        val looksTypo = (attr and SuggestionsInfo.RESULT_ATTR_LOOKS_LIKE_TYPO) != 0
-        val inDict = (attr and SuggestionsInfo.RESULT_ATTR_IN_THE_DICTIONARY) != 0
-        val list = mutableListOf<String>()
-        for (i in 0 until minOf(info.suggestionsCount, 3)) {
-            val s = info.getSuggestionAt(i)
-            if (!s.isNullOrBlank()) list.add(s)
-        }
-        if (list.isEmpty()) return
-        handler.post {
-            lastWordLooksTypo = looksTypo && !inDict
-            val merged = (list + AutoCorrectEngine.suggest(lastCheckedWord, isRussian)).distinct().take(3)
-            lastSpellSuggestions = merged
-            renderSuggestionChips(merged)
-        }
-    }
-
-    override fun onGetSentenceSuggestions(results: Array<out SentenceSuggestionsInfo>?) {
-        val ssi = results?.firstOrNull() ?: return
-        if (ssi.suggestionsCount <= 0) return
-        val info = ssi.getSuggestionsInfoAt(0) ?: return
-        onGetSuggestions(arrayOf(info))
-    }
-
-    private fun requestSpellCheck() {
-        val word = getCurrentWord()
-        if (!autoCorrectEnabled || word.length < 2 || AutoCorrectEngine.isStretchedWord(word)) {
-            lastCheckedWord = ""
-            lastSpellSuggestions = emptyList()
-            lastWordLooksTypo = false
-            renderSuggestionChips(emptyList())
-            return
-        }
-        lastCheckedWord = word
-        val offlineList = AutoCorrectEngine.suggest(word, isRussian)
-        lastSpellSuggestions = offlineList
-        lastWordLooksTypo = AutoCorrectEngine.autoCorrect(word, isRussian) != null
-        renderSuggestionChips(offlineList)
-
-        try {
-            if (spellSession == null) initSpellChecker()
-            spellSession?.getSentenceSuggestions(arrayOf(TextInfo(word)), 3)
-        } catch (_: Exception) {}
-    }
-
-    private fun renderSuggestionChips(list: List<String>) {
-        suggestionContainer.removeAllViews()
-        for (s in list) {
-            suggestionContainer.addView(createVipChip(s, false) { replaceCurrentWord(s) })
-        }
     }
 
     override fun onCreateInputView(): View {
         loadPrefs()
-        initSpellChecker()
         try { toneGen = ToneGenerator(AudioManager.STREAM_SYSTEM, 75) } catch (_: Exception) {}
 
         bgPhotoView = BackgroundImageView(this)
@@ -230,10 +158,10 @@ class MyKeyboardService : InputMethodService(), SpellCheckerSession.SpellChecker
         keyboardContainer.addView(paintBottomBar)
 
         effectView = EffectOverlayView(this).apply { setEffect(bgEffect) }
+        touchFxView = TouchWaveAndSwipeView(this).apply { setWavePalette(wavePalette) }
 
         settingsScreen = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
-            setBackgroundColor(Color.BLACK)
             visibility = View.GONE
             setPadding(dp(12), dp(12), dp(12), dp(14))
             layoutParams = FrameLayout.LayoutParams(FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.WRAP_CONTENT)
@@ -241,17 +169,18 @@ class MyKeyboardService : InputMethodService(), SpellCheckerSession.SpellChecker
 
         colorPickerScreen = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
-            setBackgroundColor(Color.BLACK)
+            setBackgroundColor(Color.parseColor("#0A0A0F"))
             visibility = View.GONE
             setPadding(dp(12), dp(10), dp(12), dp(14))
             layoutParams = FrameLayout.LayoutParams(FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.WRAP_CONTENT)
         }
 
-        rootFrame = KeyboardRootFrame(this, keyboardContainer, bgPhotoView, effectView).apply {
+        rootFrame = KeyboardRootFrame(this, keyboardContainer, bgPhotoView, effectView, touchFxView).apply {
             layoutParams = ViewGroup.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT)
             addView(bgPhotoView)
             addView(keyboardContainer)
             addView(effectView)
+            addView(touchFxView)
             addView(settingsScreen)
             addView(colorPickerScreen)
         }
@@ -304,6 +233,7 @@ class MyKeyboardService : InputMethodService(), SpellCheckerSession.SpellChecker
         keyboardContainer.visibility = if (screenMode == "keyboard") View.VISIBLE else View.GONE
         bgPhotoView.visibility = if (screenMode == "keyboard" && themeName == "custom" && bgPhotoView.hasImage()) View.VISIBLE else View.GONE
         effectView.visibility = if (screenMode == "keyboard" && bgEffect != "none") View.VISIBLE else View.GONE
+        touchFxView.visibility = if (screenMode == "keyboard") View.VISIBLE else View.GONE
         settingsScreen.visibility = if (screenMode == "settings") View.VISIBLE else View.GONE
         colorPickerScreen.visibility = if (screenMode == "color") View.VISIBLE else View.GONE
 
@@ -325,8 +255,17 @@ class MyKeyboardService : InputMethodService(), SpellCheckerSession.SpellChecker
         suggestionContainer = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL }
         scroll.addView(suggestionContainer)
         bar.addView(scroll)
-        bar.addView(createVipChip("⚙️ VIP", false) { paintMode = false; screenMode = "settings"; updateScreenVisibility() })
+        bar.addView(createVipChip("✦ VIP", false) { paintMode = false; screenMode = "settings"; updateScreenVisibility() })
         return bar
+    }
+
+    private fun updateT9Bar(customList: List<String>? = null) {
+        suggestionContainer.removeAllViews()
+        if (!autoCorrectEnabled) return
+        val list = customList ?: AutoCorrectEngine.suggest(getCurrentWord(), isRussian)
+        for (s in list) {
+            suggestionContainer.addView(createVipChip(s, false) { replaceCurrentWord(s) })
+        }
     }
 
     private fun getCurrentWord(): String {
@@ -342,13 +281,10 @@ class MyKeyboardService : InputMethodService(), SpellCheckerSession.SpellChecker
     private fun replaceCurrentWord(replacement: String) {
         val ic = currentInputConnection ?: return
         val word = getCurrentWord()
-        if (word.isEmpty()) return
-        val finalWord = if (word[0].isUpperCase()) replacement.replaceFirstChar { it.uppercase() } else replacement
-        ic.deleteSurroundingText(word.length, 0)
+        val finalWord = if (word.isNotEmpty() && word[0].isUpperCase()) replacement.replaceFirstChar { it.uppercase() } else replacement
+        if (word.isNotEmpty()) ic.deleteSurroundingText(word.length, 0)
         ic.commitText("$finalWord ", 1)
-        lastSpellSuggestions = emptyList()
-        lastWordLooksTypo = false
-        renderSuggestionChips(emptyList())
+        updateT9Bar(emptyList())
     }
 
     private fun deleteSelectionOrChar() {
@@ -372,10 +308,33 @@ class MyKeyboardService : InputMethodService(), SpellCheckerSession.SpellChecker
 
     private fun renderSettingsScreen() {
         settingsScreen.removeAllViews()
-        val scroll = ScrollView(this).apply { layoutParams = LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, dp(340)) }
+        val accent = getThemeAccent()
+        settingsScreen.background = GradientDrawable(
+            GradientDrawable.Orientation.TOP_BOTTOM,
+            intArrayOf(Color.parseColor("#13131D"), Color.parseColor("#08080C"))
+        )
+
+        val header = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            setPadding(dp(4), dp(2), dp(4), dp(10))
+        }
+        val title = TextView(this).apply {
+            text = "✦ VIP STUDIO"
+            setTextColor(accent)
+            typeface = Typeface.create("sans-serif-medium", Typeface.BOLD)
+            letterSpacing = 0.14f
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 16f)
+            layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
+        }
+        val closeTop = createVipChip("✕", false) { screenMode = "keyboard"; updateScreenVisibility() }
+        header.addView(title); header.addView(closeTop)
+        settingsScreen.addView(header)
+
+        val scroll = ScrollView(this).apply { layoutParams = LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, dp(335)) }
         val list = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
 
-        list.addView(createVipCard("Темы оформления", listOf(
+        list.addView(createVipCard("🎨 Темы оформления", listOf(
             "VIP Золото" to "vip_gold", "Рубин" to "ruby", "Сапфир" to "sapphire",
             "Аметист" to "amethyst", "Изумруд" to "emerald", "Киберпанк" to "cyber",
             "Закат" to "sunset", "Карбон" to "carbon", "Арктика" to "arctic",
@@ -385,49 +344,57 @@ class MyKeyboardService : InputMethodService(), SpellCheckerSession.SpellChecker
         })
 
         val photoRow = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL; setPadding(0, dp(2), 0, dp(8)) }
-        photoRow.addView(createVipActionButton("Загрузить фото из галереи", Color.parseColor("#141418"), getThemeAccent()) { openGalleryPicker() }.apply { layoutParams = LinearLayout.LayoutParams(0, dp(44), 1f) })
+        photoRow.addView(createVipActionButton("🖼 Загрузить фото из галереи", Color.parseColor("#181824"), accent) { openGalleryPicker() }.apply { layoutParams = LinearLayout.LayoutParams(0, dp(44), 1f) })
         list.addView(photoRow)
 
-        list.addView(createVipCard("Шрифт клавиатуры (RU + EN)", listOf(
-            "Обычный" to "default", "Minecraft" to "minecraft", "Serif Жирный" to "serif_bold",
-            "Курсив" to "italic", "Моно" to "mono", "Тонкий" to "thin",
-            "Сжатый" to "condensed", "Широкий" to "wide", "Наклонный" to "slant", "Неон-тень" to "neon_shadow"
+        list.addView(createVipCard("✍️ Дорогие шрифты (RU + EN)", listOf(
+            "Люкс Light" to "lux_light", "Титаниум" to "titanium", "Vogue Serif" to "vogue",
+            "Королевский" to "royal", "Минимал" to "minimal", "Нео-Гротеск" to "grotesk",
+            "Премиум Italic" to "prem_italic", "Кибер Mono" to "mono", "Minecraft" to "minecraft", "Обычный" to "default"
         ), fontStyle) {
             fontStyle = it; savePref("fontStyle", it); renderKeys(); renderSettingsScreen()
         })
 
-        list.addView(createVipCard("Анимация нажатия", listOf(
-            "Радужный" to "rainbow", "Неон" to "neon", "Золото" to "gold", "Глитч" to "glitch",
-            "Желе" to "jelly", "Переворот" to "flip", "Дрожь" to "shake", "Хлопок" to "pop",
-            "Плавный" to "smooth", "Пружина" to "bounce", "Вспышка" to "flash", "Волна" to "pulse", "Выкл" to "none"
+        list.addView(createVipCard("🌊 Эффект нажатия", listOf(
+            "Samsung Волна" to "samsung_wave", "Радужный" to "rainbow", "Неон" to "neon", "Золото" to "gold",
+            "Глитч" to "glitch", "Желе" to "jelly", "Переворот" to "flip", "Дрожь" to "shake",
+            "Хлопок" to "pop", "Плавный" to "smooth", "Пружина" to "bounce", "Выкл" to "none"
         ), pressAnim) {
             pressAnim = it; savePref("pressAnim", it); renderSettingsScreen()
         })
 
-        list.addView(createVipCard("Анимации фона", listOf("Снег" to "snow", "Матрица" to "matrix", "Дождь" to "rain", "Сакура" to "sakura", "Аврора" to "aurora", "Кибер" to "cyber", "Звёзды" to "stars", "Искры" to "fire", "Выкл" to "none"), bgEffect) {
+        list.addView(createVipCard("🌈 Цвет волны и линии свайпа", listOf(
+            "Голубо-зелёный" to "cyan_green", "Неон-розовый" to "pink_purple",
+            "Золото" to "gold_orange", "Океан" to "ocean", "Закат" to "sunset",
+            "Радуга" to "rainbow", "Белый" to "white"
+        ), wavePalette) {
+            wavePalette = it; savePref("wavePalette", it); touchFxView.setWavePalette(it); renderSettingsScreen()
+        })
+
+        list.addView(createVipCard("✨ Анимации фона", listOf("Снег" to "snow", "Матрица" to "matrix", "Дождь" to "rain", "Сакура" to "sakura", "Аврора" to "aurora", "Кибер" to "cyber", "Звёзды" to "stars", "Искры" to "fire", "Выкл" to "none"), bgEffect) {
             bgEffect = it; savePref("bgEffect", it); effectView.setEffect(it); renderSettingsScreen()
         })
 
-        list.addView(createVipCard("Автоисправление", listOf("Включено" to "on", "Выключено" to "off"), if (autoCorrectEnabled) "on" else "off") {
+        list.addView(createVipCard("🧠 Т9 и Автоисправление", listOf("Включено" to "on", "Выключено" to "off"), if (autoCorrectEnabled) "on" else "off") {
             autoCorrectEnabled = (it == "on"); savePref("autoCorrect", it); renderSettingsScreen()
         })
 
-        list.addView(createVipCard("Вибрация", listOf("Выкл" to "off", "Слабая" to "light", "Средняя" to "medium", "Сильная" to "strong"), vibroMode) {
+        list.addView(createVipCard("📳 Вибрация", listOf("Выкл" to "off", "Слабая" to "light", "Средняя" to "medium", "Сильная" to "strong"), vibroMode) {
             vibroMode = it; savePref("vibroMode", it); triggerFeedback(settingsScreen); renderSettingsScreen()
         })
 
-        list.addView(createVipCard("Звук", listOf("Выкл" to "off", "Стандарт" to "standard", "Клик" to "click", "Мягкий" to "soft"), soundMode) {
+        list.addView(createVipCard("🔊 Звук", listOf("Выкл" to "off", "Стандарт" to "standard", "Клик" to "click", "Мягкий" to "soft"), soundMode) {
             soundMode = it; savePref("soundMode", it); triggerFeedback(settingsScreen); renderSettingsScreen()
         })
 
         val colorRow = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL; setPadding(0, dp(4), 0, dp(6)) }
-        colorRow.addView(createVipActionButton("Красить кнопки", Color.parseColor("#141418"), getThemeAccent()) { screenMode = "color"; updateScreenVisibility() }.apply { layoutParams = LinearLayout.LayoutParams(0, dp(44), 1.4f).apply { setMargins(0, 0, dp(4), 0) } })
-        colorRow.addView(createVipActionButton("Сбросить цвета", Color.parseColor("#111115"), Color.parseColor("#3F3F46")) { clearAllKeyColors(); renderKeys() }.apply { layoutParams = LinearLayout.LayoutParams(0, dp(44), 1f).apply { setMargins(dp(4), 0, 0, 0) } })
+        colorRow.addView(createVipActionButton("🎨 Красить кнопки", Color.parseColor("#181824"), accent) { screenMode = "color"; updateScreenVisibility() }.apply { layoutParams = LinearLayout.LayoutParams(0, dp(44), 1.4f).apply { setMargins(0, 0, dp(4), 0) } })
+        colorRow.addView(createVipActionButton("Сбросить", Color.parseColor("#14141C"), Color.parseColor("#3F3F46")) { clearAllKeyColors(); renderKeys() }.apply { layoutParams = LinearLayout.LayoutParams(0, dp(44), 1f).apply { setMargins(dp(4), 0, 0, 0) } })
         list.addView(colorRow)
 
         scroll.addView(list)
         settingsScreen.addView(scroll)
-        settingsScreen.addView(createVipActionButton("Готово", getThemeAccent(), Color.WHITE) { screenMode = "keyboard"; updateScreenVisibility() }.apply { layoutParams = LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, dp(48)).apply { setMargins(0, dp(10), 0, 0) } })
+        settingsScreen.addView(createVipActionButton("Готово", accent, Color.WHITE) { screenMode = "keyboard"; updateScreenVisibility() }.apply { layoutParams = LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, dp(46)).apply { setMargins(0, dp(8), 0, 0) } })
     }
 
     private fun openGalleryPicker() {
@@ -449,11 +416,13 @@ class MyKeyboardService : InputMethodService(), SpellCheckerSession.SpellChecker
     private fun createVipCard(title: String, options: List<Pair<String, String>>, current: String, onSelect: (String) -> Unit): LinearLayout {
         val card = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
-            background = GradientDrawable(GradientDrawable.Orientation.TOP_BOTTOM, intArrayOf(Color.parseColor("#121218"), Color.parseColor("#0A0A0E"))).apply { cornerRadius = dp(16).toFloat(); setStroke(dp(1), Color.parseColor("#2A2A34")) }
-            setPadding(dp(10), dp(8), dp(10), dp(10))
+            background = GradientDrawable(GradientDrawable.Orientation.TOP_BOTTOM, intArrayOf(Color.parseColor("#1A1A26"), Color.parseColor("#111119"))).apply {
+                cornerRadius = dp(16).toFloat(); setStroke(dp(1), Color.parseColor("#2E2E40"))
+            }
+            setPadding(dp(12), dp(9), dp(12), dp(10))
             layoutParams = LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT).apply { setMargins(0, 0, 0, dp(8)) }
         }
-        card.addView(TextView(this).apply { text = title; setTextColor(Color.parseColor("#E4E4E7")); typeface = Typeface.DEFAULT_BOLD; setTextSize(TypedValue.COMPLEX_UNIT_SP, 12f); setPadding(dp(2), 0, 0, dp(6)) })
+        card.addView(TextView(this).apply { text = title; setTextColor(Color.parseColor("#F4F4F5")); typeface = Typeface.create("sans-serif-medium", Typeface.BOLD); setTextSize(TypedValue.COMPLEX_UNIT_SP, 12.5f); setPadding(dp(2), 0, 0, dp(7)) })
         val scroll = HorizontalScrollView(this).apply { isHorizontalScrollBarEnabled = false }
         val items = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
         for ((name, value) in options) items.addView(createVipChip(name, current == value) { onSelect(value) })
@@ -469,10 +438,10 @@ class MyKeyboardService : InputMethodService(), SpellCheckerSession.SpellChecker
             typeface = if (active) Typeface.DEFAULT_BOLD else Typeface.DEFAULT
             setTextSize(TypedValue.COMPLEX_UNIT_SP, 13f)
             background = GradientDrawable().apply {
-                cornerRadius = dp(11).toFloat()
-                if (active) { setColor(accent); setStroke(dp(1), Color.WHITE) } else { setColor(Color.parseColor("#1A1A22")); setStroke(dp(1), Color.parseColor("#32323E")) }
+                cornerRadius = dp(12).toFloat()
+                if (active) { setColor(accent); setStroke(dp(1), Color.WHITE) } else { setColor(Color.parseColor("#222230")); setStroke(dp(1), Color.parseColor("#38384D")) }
             }
-            setPadding(dp(12), dp(7), dp(12), dp(7))
+            setPadding(dp(13), dp(7), dp(13), dp(7))
             layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply { setMargins(0, 0, dp(6), 0) }
             setOnClickListener { onClick() }
         }
@@ -547,6 +516,28 @@ class MyKeyboardService : InputMethodService(), SpellCheckerSession.SpellChecker
         }
     }
 
+    private fun findLetterAt(rootX: Float, rootY: Float): String? {
+        val loc = IntArray(2)
+        val rootLoc = IntArray(2)
+        rootFrame.getLocationOnScreen(rootLoc)
+        for ((keyId, btn) in activeButtons) {
+            if (keyId.length != 1 || !keyId[0].isLetter()) continue
+            btn.getLocationOnScreen(loc)
+            val bx = (loc[0] - rootLoc[0]).toFloat()
+            val by = (loc[1] - rootLoc[1]).toFloat()
+            if (rootX >= bx && rootX <= bx + btn.width && rootY >= by && rootY <= by + btn.height) {
+                return keyId
+            }
+        }
+        return null
+    }
+
+    private fun toRootCoords(v: View, x: Float, y: Float): Pair<Float, Float> {
+        val vLoc = IntArray(2); val rLoc = IntArray(2)
+        v.getLocationOnScreen(vLoc); rootFrame.getLocationOnScreen(rLoc)
+        return (vLoc[0] - rLoc[0] + x) to (vLoc[1] - rLoc[1] + y)
+    }
+
     private fun getDefaultKeyColors(isSpecial: Boolean): Triple<Int, Int, Int> {
         if (themeName == "custom") {
             return Triple(
@@ -594,25 +585,75 @@ class MyKeyboardService : InputMethodService(), SpellCheckerSession.SpellChecker
             layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.MATCH_PARENT, weight).apply { setMargins(1, 0, 1, 0) }
         }
 
+        val isLetterKey = !isSymbols && keyId.length == 1 && keyId[0].isLetter()
         var spaceDownX = 0f; var spaceSwiped = false
+
         btn.setOnTouchListener { v, event ->
+            val (rx, ry) = toRootCoords(v, event.x, event.y)
+
             if (keyId == " " && !paintMode) {
                 when (event.action) {
                     MotionEvent.ACTION_DOWN -> {
                         spaceDownX = event.x; spaceSwiped = false
                         val cur = getKeyColor(keyId) ?: defTop
-                        playPressEffect(v, bg, cur, if (getKeyColor(keyId) != null) blendColors(cur, Color.BLACK, 0.25f) else defBot, defStroke)
+                        playPressEffect(v, bg, cur, if (getKeyColor(keyId) != null) blendColors(cur, Color.BLACK, 0.25f) else defBot, defStroke, rx, ry)
                         return@setOnTouchListener true
                     }
                     MotionEvent.ACTION_MOVE -> {
                         if (!spaceSwiped && abs(event.x - spaceDownX) > dp(38)) {
-                            spaceSwiped = true; triggerFeedback(v); isSymbols = false; isRussian = !isRussian
-                            initSpellChecker(); renderKeys()
+                            spaceSwiped = true; triggerFeedback(v); isSymbols = false; isRussian = !isRussian; renderKeys()
                         }
                         return@setOnTouchListener true
                     }
                     MotionEvent.ACTION_UP -> { if (!spaceSwiped) { triggerFeedback(v); handleKey(" ") }; return@setOnTouchListener true }
                     else -> return@setOnTouchListener true
+                }
+            }
+
+            if (isLetterKey && !paintMode) {
+                when (event.action) {
+                    MotionEvent.ACTION_DOWN -> {
+                        swipeActive = false; swipeStartX = rx; swipeStartY = ry
+                        swipeBuffer.clear(); swipeBuffer.append(keyId)
+                        triggerFeedback(v)
+                        val curTop = getKeyColor(keyId) ?: defTop
+                        val curBot = if (getKeyColor(keyId) != null) blendColors(curTop, Color.BLACK, 0.25f) else defBot
+                        playPressEffect(v, bg, curTop, curBot, defStroke, rx, ry)
+                        return@setOnTouchListener true
+                    }
+                    MotionEvent.ACTION_MOVE -> {
+                        if (!swipeActive && hypot(rx - swipeStartX, ry - swipeStartY) > dp(24)) {
+                            swipeActive = true
+                            touchFxView.startTrail(swipeStartX, swipeStartY)
+                        }
+                        if (swipeActive) {
+                            touchFxView.addTrailPoint(rx, ry)
+                            val ch = findLetterAt(rx, ry)
+                            if (ch != null && (swipeBuffer.isEmpty() || swipeBuffer.last().toString() != ch)) {
+                                swipeBuffer.append(ch)
+                            }
+                        }
+                        return@setOnTouchListener true
+                    }
+                    MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
+                        if (swipeActive) {
+                            touchFxView.clearTrail()
+                            swipeActive = false
+                            val matches = AutoCorrectEngine.matchSwipe(swipeBuffer.toString(), isRussian)
+                            if (matches.isNotEmpty()) {
+                                val ic = currentInputConnection
+                                val before = ic?.getTextBeforeCursor(1, 0)?.toString() ?: ""
+                                val prefix = if (before.isNotEmpty() && !before[0].isWhitespace()) " " else ""
+                                val wordOut = if (isCaps) matches[0].replaceFirstChar { it.uppercase() } else matches[0]
+                                ic?.commitText("$prefix$wordOut ", 1)
+                                if (isCaps && !isCapsLocked) { isCaps = false; updateLabelsOnly() }
+                                updateT9Bar(matches.drop(1))
+                            }
+                        } else {
+                            handleKey(keyId)
+                        }
+                        return@setOnTouchListener true
+                    }
                 }
             }
 
@@ -623,15 +664,15 @@ class MyKeyboardService : InputMethodService(), SpellCheckerSession.SpellChecker
                         saveKeyColor(keyId, selectedPaintColor)
                         val dark = blendColors(selectedPaintColor, Color.BLACK, 0.25f)
                         bg.colors = intArrayOf(selectedPaintColor, dark)
-                        playPressEffect(v, bg, selectedPaintColor, dark, defStroke)
+                        playPressEffect(v, bg, selectedPaintColor, dark, defStroke, rx, ry)
                         return@setOnTouchListener true
                     }
                     val curTop = getKeyColor(keyId) ?: defTop
                     val curBot = if (getKeyColor(keyId) != null) blendColors(curTop, Color.BLACK, 0.25f) else defBot
-                    playPressEffect(v, bg, curTop, curBot, defStroke)
+                    playPressEffect(v, bg, curTop, curBot, defStroke, rx, ry)
                     if (keyId == "⌫") {
                         isDeleting = true; deleteStartTime = System.currentTimeMillis()
-                        deleteSelectionOrChar(); requestSpellCheck()
+                        deleteSelectionOrChar(); updateT9Bar()
                         handler.removeCallbacks(deleteRunnable); handler.postDelayed(deleteRunnable, 100L)
                     } else handleKey(keyId)
                     true
@@ -646,8 +687,15 @@ class MyKeyboardService : InputMethodService(), SpellCheckerSession.SpellChecker
         return btn
     }
 
-    private fun playPressEffect(v: View, bg: GradientDrawable, baseTop: Int, baseBot: Int, baseStroke: Int) {
+    private fun playPressEffect(v: View, bg: GradientDrawable, baseTop: Int, baseBot: Int, baseStroke: Int, rx: Float, ry: Float) {
         if (pressAnim == "none") return
+        if (pressAnim == "samsung_wave") {
+            touchFxView.triggerWave(rx, ry)
+            v.animate().cancel()
+            v.scaleX = 0.90f; v.scaleY = 0.90f
+            v.animate().scaleX(1f).scaleY(1f).setDuration(170L).setInterpolator(DecelerateInterpolator()).start()
+            return
+        }
         when (pressAnim) {
             "rainbow" -> ValueAnimator.ofFloat(0f, 360f).apply {
                 duration = 420L
@@ -674,9 +722,9 @@ class MyKeyboardService : InputMethodService(), SpellCheckerSession.SpellChecker
                 handler.postDelayed({ bg.colors = intArrayOf(baseTop, baseBot); bg.setStroke(1, baseStroke) }, 140L)
             }
             else -> {
-                val hi = blendColors(baseTop, Color.WHITE, if (pressAnim == "flash") 0.65f else 0.32f)
+                val hi = blendColors(baseTop, Color.WHITE, 0.32f)
                 ValueAnimator.ofArgb(hi, baseTop).apply {
-                    duration = if (pressAnim == "flash") 280L else 220L
+                    duration = 220L
                     addUpdateListener { bg.colors = intArrayOf(it.animatedValue as Int, baseBot) }
                     addListener(object : AnimatorListenerAdapter() {
                         override fun onAnimationEnd(animation: Animator) { bg.colors = intArrayOf(baseTop, baseBot) }
@@ -685,12 +733,10 @@ class MyKeyboardService : InputMethodService(), SpellCheckerSession.SpellChecker
             }
         }
 
-        v.animate().cancel()
-        v.rotation = 0f; v.rotationY = 0f; v.translationX = 0f
+        v.animate().cancel(); v.rotation = 0f; v.rotationY = 0f; v.translationX = 0f
         when (pressAnim) {
             "smooth", "rainbow", "neon", "gold" -> { v.scaleX = 0.84f; v.scaleY = 0.84f; v.animate().scaleX(1f).scaleY(1f).setDuration(200L).setInterpolator(DecelerateInterpolator()).start() }
             "bounce" -> { v.scaleX = 0.74f; v.scaleY = 0.74f; v.animate().scaleX(1f).scaleY(1f).setDuration(280L).setInterpolator(OvershootInterpolator(3f)).start() }
-            "pulse" -> { v.scaleX = 1.24f; v.scaleY = 1.24f; v.animate().scaleX(1f).scaleY(1f).setDuration(220L).setInterpolator(DecelerateInterpolator()).start() }
             "jelly" -> { v.scaleX = 1.30f; v.scaleY = 0.72f; v.animate().scaleX(1f).scaleY(1f).setDuration(300L).setInterpolator(OvershootInterpolator(3.5f)).start() }
             "flip" -> { v.rotationY = -70f; v.animate().rotationY(0f).setDuration(260L).setInterpolator(DecelerateInterpolator()).start() }
             "shake", "glitch" -> { v.translationX = dp(6).toFloat(); v.animate().translationX(0f).setDuration(170L).setInterpolator(OvershootInterpolator(6f)).start() }
@@ -741,17 +787,16 @@ class MyKeyboardService : InputMethodService(), SpellCheckerSession.SpellChecker
         btn.setShadowLayer(0f, 0f, 0f, Color.TRANSPARENT)
         btn.letterSpacing = 0f
         btn.paint.textSkewX = 0f
-        btn.paintFlags = btn.paintFlags and Paint.UNDERLINE_TEXT_FLAG.inv()
         when (fontStyle) {
+            "lux_light" -> { btn.typeface = Typeface.create("sans-serif-light", Typeface.NORMAL); btn.letterSpacing = 0.06f }
+            "titanium" -> { btn.typeface = Typeface.create("sans-serif-medium", Typeface.NORMAL); btn.letterSpacing = 0.04f }
+            "vogue" -> { btn.typeface = Typeface.SERIF; btn.letterSpacing = 0.05f }
+            "royal" -> { btn.typeface = Typeface.create(Typeface.SERIF, Typeface.BOLD); btn.setShadowLayer(6f, 0f, 2f, Color.argb(140, 212, 175, 55)) }
+            "minimal" -> { btn.typeface = Typeface.create("sans-serif-thin", Typeface.NORMAL); btn.letterSpacing = 0.08f }
+            "grotesk" -> { btn.typeface = Typeface.create("sans-serif-condensed", Typeface.NORMAL); btn.letterSpacing = 0.03f }
+            "prem_italic" -> { btn.typeface = Typeface.create(Typeface.SERIF, Typeface.ITALIC); btn.letterSpacing = 0.04f }
+            "mono" -> { btn.typeface = Typeface.MONOSPACE }
             "minecraft" -> { btn.typeface = Typeface.create(Typeface.MONOSPACE, Typeface.BOLD); btn.setShadowLayer(0.5f, 5f, 5f, Color.BLACK); btn.letterSpacing = 0.08f }
-            "serif_bold" -> btn.typeface = Typeface.create(Typeface.SERIF, Typeface.BOLD)
-            "italic" -> btn.typeface = Typeface.create(Typeface.SERIF, Typeface.BOLD_ITALIC)
-            "mono" -> btn.typeface = Typeface.MONOSPACE
-            "thin" -> btn.typeface = Typeface.create("sans-serif-thin", Typeface.NORMAL)
-            "condensed" -> btn.typeface = Typeface.create("sans-serif-condensed", Typeface.BOLD)
-            "wide" -> { btn.typeface = Typeface.create(Typeface.SANS_SERIF, Typeface.BOLD); btn.letterSpacing = 0.16f }
-            "slant" -> { btn.typeface = Typeface.DEFAULT_BOLD; btn.paint.textSkewX = -0.30f }
-            "neon_shadow" -> { btn.typeface = Typeface.DEFAULT_BOLD; btn.setShadowLayer(12f, 0f, 0f, getThemeAccent()) }
             else -> btn.typeface = Typeface.DEFAULT
         }
     }
@@ -768,20 +813,15 @@ class MyKeyboardService : InputMethodService(), SpellCheckerSession.SpellChecker
         val ic = currentInputConnection ?: return
         when (key) {
             "123" -> { isSymbols = !isSymbols; handler.postDelayed({ renderKeys() }, 90L) }
-            "🌐" -> { isSymbols = false; isRussian = !isRussian; initSpellChecker(); handler.postDelayed({ renderKeys() }, 90L) }
+            "🌐" -> { isSymbols = false; isRussian = !isRussian; handler.postDelayed({ renderKeys() }, 90L) }
             " " -> {
                 if (autoCorrectEnabled) {
-                    val word = getCurrentWord()
-                    val fixed = AutoCorrectEngine.autoCorrect(word, isRussian)
-                        ?: if (word == lastCheckedWord && lastWordLooksTypo && lastSpellSuggestions.isNotEmpty()) lastSpellSuggestions[0] else null
-                    if (fixed != null) {
-                        replaceCurrentWord(fixed)
-                        return
-                    }
+                    val fixed = AutoCorrectEngine.autoCorrect(getCurrentWord(), isRussian)
+                    if (fixed != null) { replaceCurrentWord(fixed); return }
                 }
-                ic.commitText(" ", 1); requestSpellCheck()
+                ic.commitText(" ", 1); updateT9Bar()
             }
-            "↵" -> { ic.sendKeyEvent(KeyEvent(KeyEvent.ACTION_DOWN, KeyEvent.KEYCODE_ENTER)); ic.sendKeyEvent(KeyEvent(KeyEvent.ACTION_UP, KeyEvent.KEYCODE_ENTER)); requestSpellCheck() }
+            "↵" -> { ic.sendKeyEvent(KeyEvent(KeyEvent.ACTION_DOWN, KeyEvent.KEYCODE_ENTER)); ic.sendKeyEvent(KeyEvent(KeyEvent.ACTION_UP, KeyEvent.KEYCODE_ENTER)); updateT9Bar() }
             "⇧" -> {
                 val now = System.currentTimeMillis()
                 if (isCapsLocked) { isCapsLocked = false; isCaps = false }
@@ -794,16 +834,17 @@ class MyKeyboardService : InputMethodService(), SpellCheckerSession.SpellChecker
                 val raw = if (isCaps && !isSymbols && key.length == 1) key.uppercase() else key
                 ic.commitText(raw, 1)
                 if (isCaps && !isCapsLocked) { isCaps = false; updateLabelsOnly() }
-                requestSpellCheck()
+                updateT9Bar()
             }
         }
     }
 
     private fun loadPrefs() {
         val p = getSharedPreferences("my_kb_prefs", Context.MODE_PRIVATE)
-        pressAnim = p.getString("pressAnim", "rainbow") ?: "rainbow"
+        pressAnim = p.getString("pressAnim", "samsung_wave") ?: "samsung_wave"
+        wavePalette = p.getString("wavePalette", "cyan_green") ?: "cyan_green"
         bgEffect = p.getString("bgEffect", "none") ?: "none"
-        fontStyle = p.getString("fontStyle", "default") ?: "default"
+        fontStyle = p.getString("fontStyle", "lux_light") ?: "lux_light"
         vibroMode = p.getString("vibroMode", "medium") ?: "medium"
         soundMode = p.getString("soundMode", "standard") ?: "standard"
         themeName = p.getString("theme", "vip_gold") ?: "vip_gold"
