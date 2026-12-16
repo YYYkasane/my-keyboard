@@ -120,17 +120,6 @@ class MyKeyboardService : InputMethodService(), SpellCheckerSession.SpellChecker
         listOf("*", "\"", "'", ":", ";", "!", "?", ",", ".", "⌫")
     )
 
-    private val directTypos = mapOf(
-        "привте" to "привет", "привеи" to "привет", "превет" to "привет", "привт" to "привет",
-        "спс" to "спасибо", "пасиба" to "спасибо", "спасиба" to "спасибо", "спосибо" to "спасибо",
-        "што" to "что", "щас" to "сейчас", "сичас" to "сейчас", "сейчс" to "сейчас",
-        "хорашо" to "хорошо", "харашо" to "хорошо", "пака" to "пока", "кагда" to "когда",
-        "патом" to "потом", "патому" to "потому", "севодня" to "сегодня", "завтро" to "завтра",
-        "вчира" to "вчера", "клавиотура" to "клавиатура", "тилефон" to "телефон",
-        "teh" to "the", "helo" to "hello", "thx" to "thanks", "pls" to "please",
-        "becouse" to "because", "frend" to "friend", "recieve" to "receive"
-    )
-
     override fun onEvaluateFullscreenMode(): Boolean = false
 
     override fun onStartInputView(info: EditorInfo?, restarting: Boolean) {
@@ -172,10 +161,12 @@ class MyKeyboardService : InputMethodService(), SpellCheckerSession.SpellChecker
             val s = info.getSuggestionAt(i)
             if (!s.isNullOrBlank()) list.add(s)
         }
+        if (list.isEmpty()) return
         handler.post {
             lastWordLooksTypo = looksTypo && !inDict
-            lastSpellSuggestions = list
-            renderSuggestionChips(list)
+            val merged = (list + AutoCorrectEngine.suggest(lastCheckedWord, isRussian)).distinct().take(3)
+            lastSpellSuggestions = merged
+            renderSuggestionChips(merged)
         }
     }
 
@@ -188,7 +179,7 @@ class MyKeyboardService : InputMethodService(), SpellCheckerSession.SpellChecker
 
     private fun requestSpellCheck() {
         val word = getCurrentWord()
-        if (!autoCorrectEnabled || word.length < 2 || isStretchedWord(word)) {
+        if (!autoCorrectEnabled || word.length < 2 || AutoCorrectEngine.isStretchedWord(word)) {
             lastCheckedWord = ""
             lastSpellSuggestions = emptyList()
             lastWordLooksTypo = false
@@ -196,13 +187,11 @@ class MyKeyboardService : InputMethodService(), SpellCheckerSession.SpellChecker
             return
         }
         lastCheckedWord = word
-        val direct = directTypos[word.lowercase()]
-        if (direct != null) {
-            lastWordLooksTypo = true
-            lastSpellSuggestions = listOf(direct)
-            renderSuggestionChips(lastSpellSuggestions)
-            return
-        }
+        val offlineList = AutoCorrectEngine.suggest(word, isRussian)
+        lastSpellSuggestions = offlineList
+        lastWordLooksTypo = AutoCorrectEngine.autoCorrect(word, isRussian) != null
+        renderSuggestionChips(offlineList)
+
         try {
             if (spellSession == null) initSpellChecker()
             spellSession?.getSentenceSuggestions(arrayOf(TextInfo(word)), 3)
@@ -340,17 +329,6 @@ class MyKeyboardService : InputMethodService(), SpellCheckerSession.SpellChecker
         return bar
     }
 
-    private fun isStretchedWord(word: String): Boolean {
-        if (word.length < 3) return false
-        val lower = word.lowercase()
-        if (lower[lower.length - 1] == lower[lower.length - 2]) return true
-        var run = 1
-        for (i in 1 until lower.length) {
-            if (lower[i] == lower[i - 1]) { run++; if (run >= 3) return true } else run = 1
-        }
-        return false
-    }
-
     private fun getCurrentWord(): String {
         val before = currentInputConnection?.getTextBeforeCursor(28, 0)?.toString() ?: return ""
         val sb = StringBuilder()
@@ -430,7 +408,7 @@ class MyKeyboardService : InputMethodService(), SpellCheckerSession.SpellChecker
             bgEffect = it; savePref("bgEffect", it); effectView.setEffect(it); renderSettingsScreen()
         })
 
-        list.addView(createVipCard("Автоисправление (Все слова)", listOf("Включено" to "on", "Выключено" to "off"), if (autoCorrectEnabled) "on" else "off") {
+        list.addView(createVipCard("Автоисправление", listOf("Включено" to "on", "Выключено" to "off"), if (autoCorrectEnabled) "on" else "off") {
             autoCorrectEnabled = (it == "on"); savePref("autoCorrect", it); renderSettingsScreen()
         })
 
@@ -794,12 +772,11 @@ class MyKeyboardService : InputMethodService(), SpellCheckerSession.SpellChecker
             " " -> {
                 if (autoCorrectEnabled) {
                     val word = getCurrentWord()
-                    if (word.length >= 2 && !isStretchedWord(word)) {
-                        val direct = directTypos[word.lowercase()]
-                        if (direct != null) { replaceCurrentWord(direct); return }
-                        if (word == lastCheckedWord && lastWordLooksTypo && lastSpellSuggestions.isNotEmpty()) {
-                            replaceCurrentWord(lastSpellSuggestions[0]); return
-                        }
+                    val fixed = AutoCorrectEngine.autoCorrect(word, isRussian)
+                        ?: if (word == lastCheckedWord && lastWordLooksTypo && lastSpellSuggestions.isNotEmpty()) lastSpellSuggestions[0] else null
+                    if (fixed != null) {
+                        replaceCurrentWord(fixed)
+                        return
                     }
                 }
                 ic.commitText(" ", 1); requestSpellCheck()
