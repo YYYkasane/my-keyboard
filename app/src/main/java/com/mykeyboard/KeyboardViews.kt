@@ -6,6 +6,7 @@ import android.graphics.Canvas
 import android.graphics.Color
 import android.graphics.LinearGradient
 import android.graphics.Paint
+import android.graphics.Path
 import android.graphics.RadialGradient
 import android.graphics.Rect
 import android.graphics.Shader
@@ -27,11 +28,7 @@ class BackgroundImageView(context: Context) : View(context) {
     private var bitmap: Bitmap? = null
     private val paint = Paint(Paint.FILTER_BITMAP_FLAG)
 
-    fun setImage(bmp: Bitmap?) {
-        bitmap = bmp
-        invalidate()
-    }
-
+    fun setImage(bmp: Bitmap?) { bitmap = bmp; invalidate() }
     fun hasImage(): Boolean = bitmap != null
 
     override fun onDraw(canvas: Canvas) {
@@ -41,9 +38,7 @@ class BackgroundImageView(context: Context) : View(context) {
         val scale = maxOf(width.toFloat() / bmp.width, height.toFloat() / bmp.height)
         val drawW = (bmp.width * scale).toInt()
         val drawH = (bmp.height * scale).toInt()
-        val left = (width - drawW) / 2
-        val top = (height - drawH) / 2
-        canvas.drawBitmap(bmp, null, Rect(left, top, left + drawW, top + drawH), paint)
+        canvas.drawBitmap(bmp, null, Rect((width - drawW) / 2, (height - drawH) / 2, (width + drawW) / 2, (height + drawH) / 2), paint)
     }
 }
 
@@ -51,14 +46,15 @@ class KeyboardRootFrame(
     context: Context,
     private val kbView: View,
     private val bgView: View,
-    private val overlayView: View
+    private val overlayView: View,
+    private val touchFxView: View
 ) : FrameLayout(context) {
     override fun onMeasure(widthMeasureSpec: Int, heightMeasureSpec: Int) {
         var maxW = MeasureSpec.getSize(widthMeasureSpec)
         var maxH = 0
         for (i in 0 until childCount) {
             val child = getChildAt(i)
-            if (child === overlayView || child === bgView || child.visibility == View.GONE) continue
+            if (child === overlayView || child === bgView || child === touchFxView || child.visibility == View.GONE) continue
             measureChildWithMargins(child, widthMeasureSpec, 0, heightMeasureSpec, 0)
             if (child.measuredWidth > maxW) maxW = child.measuredWidth
             if (child.measuredHeight > maxH) maxH = child.measuredHeight
@@ -68,15 +64,127 @@ class KeyboardRootFrame(
             val hSpec = MeasureSpec.makeMeasureSpec(kbView.measuredHeight, MeasureSpec.EXACTLY)
             if (bgView.visibility != View.GONE) bgView.measure(wSpec, hSpec)
             if (overlayView.visibility != View.GONE) overlayView.measure(wSpec, hSpec)
+            if (touchFxView.visibility != View.GONE) touchFxView.measure(wSpec, hSpec)
         }
         setMeasuredDimension(maxW, maxH)
     }
 }
 
+class TouchWaveAndSwipeView(context: Context) : View(context) {
+    private class Wave(val x: Float, val y: Float, var radius: Float, var alpha: Int, val c1: Int, val c2: Int)
+
+    private val waves = mutableListOf<Wave>()
+    private val trailPoints = mutableListOf<Pair<Float, Float>>()
+    private val wavePaint = Paint(Paint.ANTI_ALIAS_FLAG)
+    private val trailPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        style = Paint.Style.STROKE
+        strokeCap = Paint.Cap.ROUND
+        strokeJoin = Paint.Join.ROUND
+        strokeWidth = 14f
+    }
+    private val trailPath = Path()
+    private val animHandler = Handler(Looper.getMainLooper())
+    private var running = false
+    private var wavePalette = "cyan_green"
+
+    private val ticker = object : Runnable {
+        override fun run() {
+            if (waves.isEmpty()) { running = false; return }
+            val it = waves.iterator()
+            while (it.hasNext()) {
+                val w = it.next()
+                w.radius += 26f
+                w.alpha -= 11
+                if (w.alpha <= 0) it.remove()
+            }
+            invalidate()
+            if (waves.isNotEmpty()) animHandler.postDelayed(this, 16L) else running = false
+        }
+    }
+
+    init { isClickable = false; isFocusable = false }
+
+    fun setWavePalette(palette: String) { wavePalette = palette }
+
+    private fun getPaletteColors(): Pair<Int, Int> = when (wavePalette) {
+        "cyan_green" -> Color.parseColor("#06B6D4") to Color.parseColor("#10B981")
+        "pink_purple" -> Color.parseColor("#EC4899") to Color.parseColor("#8B5CF6")
+        "gold_orange" -> Color.parseColor("#FACC15") to Color.parseColor("#F97316")
+        "ocean" -> Color.parseColor("#3B82F6") to Color.parseColor("#22D3EE")
+        "sunset" -> Color.parseColor("#EF4444") to Color.parseColor("#F59E0B")
+        "rainbow" -> Color.HSVToColor(floatArrayOf(Random.nextFloat() * 360f, 0.9f, 1f)) to Color.HSVToColor(floatArrayOf(Random.nextFloat() * 360f, 0.9f, 1f))
+        else -> Color.WHITE to Color.parseColor("#94A3B8")
+    }
+
+    fun triggerWave(x: Float, y: Float) {
+        val (c1, c2) = getPaletteColors()
+        waves.add(Wave(x, y, 24f, 185, c1, c2))
+        if (!running) { running = true; animHandler.post(ticker) }
+        invalidate()
+    }
+
+    fun startTrail(x: Float, y: Float) {
+        trailPoints.clear()
+        trailPoints.add(x to y)
+        invalidate()
+    }
+
+    fun addTrailPoint(x: Float, y: Float) {
+        trailPoints.add(x to y)
+        if (trailPoints.size > 48) trailPoints.removeAt(0)
+        invalidate()
+    }
+
+    fun clearTrail() {
+        trailPoints.clear()
+        invalidate()
+    }
+
+    override fun onDraw(canvas: Canvas) {
+        super.onDraw(canvas)
+        for (w in waves) {
+            val a1 = w.alpha.coerceIn(0, 255)
+            val a2 = (w.alpha * 0.55f).toInt().coerceIn(0, 255)
+            val col1 = Color.argb(a1, Color.red(w.c1), Color.green(w.c1), Color.blue(w.c1))
+            val col2 = Color.argb(a2, Color.red(w.c2), Color.green(w.c2), Color.blue(w.c2))
+            wavePaint.shader = RadialGradient(
+                w.x, w.y, w.radius.coerceAtLeast(1f),
+                intArrayOf(col1, col2, Color.TRANSPARENT),
+                floatArrayOf(0f, 0.55f, 1f),
+                Shader.TileMode.CLAMP
+            )
+            canvas.drawCircle(w.x, w.y, w.radius, wavePaint)
+        }
+        wavePaint.shader = null
+
+        if (trailPoints.size >= 2) {
+            val (c1, c2) = getPaletteColors()
+            trailPath.reset()
+            trailPath.moveTo(trailPoints[0].first, trailPoints[0].second)
+            for (i in 1 until trailPoints.size) {
+                trailPath.lineTo(trailPoints[i].first, trailPoints[i].second)
+            }
+            trailPaint.shader = LinearGradient(
+                trailPoints.first().first, trailPoints.first().second,
+                trailPoints.last().first, trailPoints.last().second,
+                Color.argb(80, Color.red(c1), Color.green(c1), Color.blue(c1)),
+                Color.argb(235, Color.red(c2), Color.green(c2), Color.blue(c2)),
+                Shader.TileMode.CLAMP
+            )
+            canvas.drawPath(trailPath, trailPaint)
+            trailPaint.shader = null
+        }
+    }
+
+    override fun onDetachedFromWindow() {
+        super.onDetachedFromWindow()
+        running = false
+        animHandler.removeCallbacks(ticker)
+    }
+}
+
 class ColorWheelView(context: Context) : View(context) {
-    private var hue = 45f
-    private var sat = 0.75f
-    private var brightness = 1f
+    private var hue = 45f; private var sat = 0.75f; private var brightness = 1f
     private val wheelPaint = Paint(Paint.ANTI_ALIAS_FLAG)
     private val satPaint = Paint(Paint.ANTI_ALIAS_FLAG)
     private val darkOverlayPaint = Paint(Paint.ANTI_ALIAS_FLAG)
@@ -92,9 +200,7 @@ class ColorWheelView(context: Context) : View(context) {
         hue = hsv[0]; sat = hsv[1]; brightness = hsv[2]; invalidate()
     }
 
-    fun setBrightness(b: Float) {
-        brightness = b.coerceIn(0f, 1f); notifyColor(); invalidate()
-    }
+    fun setBrightness(b: Float) { brightness = b.coerceIn(0f, 1f); notifyColor(); invalidate() }
 
     override fun onSizeChanged(w: Int, h: Int, oldw: Int, oldh: Int) {
         super.onSizeChanged(w, h, oldw, oldh)
@@ -200,10 +306,7 @@ class EffectOverlayView(context: Context) : View(context) {
     private val ticker = object : Runnable {
         override fun run() {
             if (!running || mode == "none") return
-            phase += 0.05f
-            updateParticles()
-            invalidate()
-            animHandler.postDelayed(this, 22L)
+            phase += 0.05f; updateParticles(); invalidate(); animHandler.postDelayed(this, 22L)
         }
     }
 
@@ -223,44 +326,15 @@ class EffectOverlayView(context: Context) : View(context) {
     private fun initParticles() {
         val w = if (width > 0) width.toFloat() else 1000f
         val h = if (height > 0) height.toFloat() else 700f
-        val count = when (mode) {
-            "snow" -> 68; "matrix" -> 58; "stars" -> 55
-            "rain" -> 145; "fire" -> 75; "sakura" -> 48; "cyber" -> 52
-            else -> 0
-        }
+        val count = when (mode) { "snow" -> 68; "matrix" -> 58; "stars" -> 55; "rain" -> 145; "fire" -> 75; "sakura" -> 48; "cyber" -> 52; else -> 0 }
         for (i in 0 until count) {
-            particles.add(
-                Particle(
-                    x = Random.nextFloat() * w,
-                    y = Random.nextFloat() * h,
-                    speedY = when (mode) {
-                        "snow" -> Random.nextFloat() * 3.5f + 1.8f
-                        "matrix" -> Random.nextFloat() * 8f + 6f
-                        "rain" -> Random.nextFloat() * 22f + 26f
-                        "fire" -> -(Random.nextFloat() * 6f + 3f)
-                        "sakura" -> Random.nextFloat() * 3f + 2f
-                        "cyber" -> -(Random.nextFloat() * 4.5f + 2f)
-                        else -> 0f
-                    },
-                    speedX = when (mode) {
-                        "snow" -> (Random.nextFloat() - 0.5f) * 2.0f
-                        "rain" -> -5.5f
-                        "fire" -> (Random.nextFloat() - 0.5f) * 3.2f
-                        "sakura" -> Random.nextFloat() * 2.5f + 0.8f
-                        else -> 0f
-                    },
-                    size = when (mode) {
-                        "snow" -> Random.nextFloat() * 7.5f + 4.5f
-                        "matrix" -> Random.nextFloat() * 18f + 22f
-                        "stars" -> Random.nextFloat() * 6f + 3.5f
-                        "rain" -> Random.nextFloat() * 28f + 28f
-                        "sakura" -> Random.nextFloat() * 10f + 9f
-                        else -> Random.nextFloat() * 6.5f + 4f
-                    },
-                    alpha = Random.nextInt(130, 255),
-                    char = if (Random.nextBoolean()) "1" else "0"
-                )
-            )
+            particles.add(Particle(
+                x = Random.nextFloat() * w, y = Random.nextFloat() * h,
+                speedY = when (mode) { "snow" -> Random.nextFloat() * 3.5f + 1.8f; "matrix" -> Random.nextFloat() * 8f + 6f; "rain" -> Random.nextFloat() * 22f + 26f; "fire" -> -(Random.nextFloat() * 6f + 3f); "sakura" -> Random.nextFloat() * 3f + 2f; "cyber" -> -(Random.nextFloat() * 4.5f + 2f); else -> 0f },
+                speedX = when (mode) { "snow" -> (Random.nextFloat() - 0.5f) * 2.0f; "rain" -> -5.5f; "fire" -> (Random.nextFloat() - 0.5f) * 3.2f; "sakura" -> Random.nextFloat() * 2.5f + 0.8f; else -> 0f },
+                size = when (mode) { "snow" -> Random.nextFloat() * 7.5f + 4.5f; "matrix" -> Random.nextFloat() * 18f + 22f; "stars" -> Random.nextFloat() * 6f + 3.5f; "rain" -> Random.nextFloat() * 28f + 28f; "sakura" -> Random.nextFloat() * 10f + 9f; else -> Random.nextFloat() * 6.5f + 4f },
+                alpha = Random.nextInt(130, 255), char = if (Random.nextBoolean()) "1" else "0"
+            ))
         }
     }
 
@@ -283,10 +357,7 @@ class EffectOverlayView(context: Context) : View(context) {
             }
         }
         val it = splashes.iterator()
-        while (it.hasNext()) {
-            val s = it.next(); s.radius += 2.8f; s.alpha -= 22
-            if (s.alpha <= 0) it.remove()
-        }
+        while (it.hasNext()) { val s = it.next(); s.radius += 2.8f; s.alpha -= 22; if (s.alpha <= 0) it.remove() }
     }
 
     private fun drawSubtleEdgeGlow(canvas: Canvas, glowColor: Int) {
@@ -301,29 +372,18 @@ class EffectOverlayView(context: Context) : View(context) {
     override fun onDraw(canvas: Canvas) {
         super.onDraw(canvas)
         if (mode == "none") return
-
         val glowColor = when (mode) {
-            "matrix" -> Color.argb(46, 0, 220, 80); "snow" -> Color.argb(42, 147, 220, 255)
-            "rain" -> Color.argb(44, 59, 130, 246); "stars" -> Color.argb(42, 168, 85, 247)
-            "fire" -> Color.argb(48, 249, 115, 22); "sakura" -> Color.argb(44, 244, 114, 182)
-            "cyber" -> Color.argb(46, 6, 182, 212); "aurora" -> Color.argb(44, 16, 185, 129)
-            else -> Color.TRANSPARENT
+            "matrix" -> Color.argb(46, 0, 220, 80); "snow" -> Color.argb(42, 147, 220, 255); "rain" -> Color.argb(44, 59, 130, 246)
+            "stars" -> Color.argb(42, 168, 85, 247); "fire" -> Color.argb(48, 249, 115, 22); "sakura" -> Color.argb(44, 244, 114, 182)
+            "cyber" -> Color.argb(46, 6, 182, 212); "aurora" -> Color.argb(44, 16, 185, 129); else -> Color.TRANSPARENT
         }
         drawSubtleEdgeGlow(canvas, glowColor)
-
         if (mode == "aurora") {
             val shift = (sin(phase) * 0.5f + 0.5f) * width
             paint.style = Paint.Style.FILL
-            paint.shader = LinearGradient(
-                shift - width * 0.6f, 0f, shift + width * 0.6f, height.toFloat(),
-                intArrayOf(Color.argb(46, 16, 185, 129), Color.argb(42, 139, 92, 246), Color.argb(38, 6, 182, 212)),
-                null, Shader.TileMode.MIRROR
-            )
-            canvas.drawRect(0f, 0f, width.toFloat(), height.toFloat(), paint)
-            paint.shader = null
-            return
+            paint.shader = LinearGradient(shift - width * 0.6f, 0f, shift + width * 0.6f, height.toFloat(), intArrayOf(Color.argb(46, 16, 185, 129), Color.argb(42, 139, 92, 246), Color.argb(38, 6, 182, 212)), null, Shader.TileMode.MIRROR)
+            canvas.drawRect(0f, 0f, width.toFloat(), height.toFloat(), paint); paint.shader = null; return
         }
-
         for (p in particles) {
             when (mode) {
                 "snow" -> { paint.style = Paint.Style.FILL; paint.color = Color.argb(p.alpha, 255, 255, 255); canvas.drawCircle(p.x, p.y, p.size, paint) }
@@ -335,13 +395,9 @@ class EffectOverlayView(context: Context) : View(context) {
                 "cyber" -> { paint.style = Paint.Style.FILL; paint.color = Color.argb(p.alpha, 34, 211, 238); canvas.drawRect(p.x, p.y, p.x + p.size, p.y + p.size, paint) }
             }
         }
-
         if (mode == "rain") {
             paint.style = Paint.Style.STROKE; paint.strokeWidth = 2.5f
-            for (s in splashes) {
-                paint.color = Color.argb(s.alpha, 191, 219, 254)
-                canvas.drawArc(s.x - s.radius, s.y - s.radius * 0.55f, s.x + s.radius, s.y + s.radius * 0.55f, 180f, 180f, false, paint)
-            }
+            for (s in splashes) { paint.color = Color.argb(s.alpha, 191, 219, 254); canvas.drawArc(s.x - s.radius, s.y - s.radius * 0.55f, s.x + s.radius, s.y + s.radius * 0.55f, 180f, 180f, false, paint) }
         }
     }
 
