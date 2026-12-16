@@ -7,7 +7,6 @@ import android.content.Context
 import android.content.Intent
 import android.graphics.BitmapFactory
 import android.graphics.Color
-import android.graphics.Paint
 import android.graphics.Typeface
 import android.graphics.drawable.GradientDrawable
 import android.inputmethodservice.InputMethodService
@@ -52,7 +51,8 @@ class MyKeyboardService : InputMethodService() {
     private var paintMode = false
     private var selectedPaintColor = Color.parseColor("#D4AF37")
 
-    private var pressAnim = "samsung_wave"
+    private var pressAnim = "rainbow"
+    private var waveEnabled = true
     private var wavePalette = "cyan_green"
     private var bgEffect = "none"
     private var fontStyle = "lux_light"
@@ -122,6 +122,7 @@ class MyKeyboardService : InputMethodService() {
     override fun onStartInputView(info: EditorInfo?, restarting: Boolean) {
         super.onStartInputView(info, restarting)
         loadPrefs()
+        AutoCorrectEngine.loadUserDict(this)
         refreshThemeBackground()
         if (screenMode == "keyboard") {
             renderKeys()
@@ -136,6 +137,7 @@ class MyKeyboardService : InputMethodService() {
 
     override fun onCreateInputView(): View {
         loadPrefs()
+        AutoCorrectEngine.loadUserDict(this)
         try { toneGen = ToneGenerator(AudioManager.STREAM_SYSTEM, 75) } catch (_: Exception) {}
 
         bgPhotoView = BackgroundImageView(this)
@@ -262,9 +264,19 @@ class MyKeyboardService : InputMethodService() {
     private fun updateT9Bar(customList: List<String>? = null) {
         suggestionContainer.removeAllViews()
         if (!autoCorrectEnabled) return
-        val list = customList ?: AutoCorrectEngine.suggest(getCurrentWord(), isRussian)
-        for (s in list) {
-            suggestionContainer.addView(createVipChip(s, false) { replaceCurrentWord(s) })
+        val current = getCurrentWord()
+        val list = customList ?: AutoCorrectEngine.suggest(current, isRussian)
+        if (customList == null && current.length >= 2 && list.isNotEmpty()) {
+            suggestionContainer.addView(createVipChip("«$current»", false) {
+                AutoCorrectEngine.learnWord(this, current)
+                currentInputConnection?.commitText(" ", 1)
+                updateT9Bar(emptyList())
+            })
+        }
+        val autoTarget = if (customList == null) AutoCorrectEngine.autoCorrect(current, isRussian) else null
+        for ((idx, s) in list.withIndex()) {
+            val highlight = (idx == 0 && autoTarget != null && s == autoTarget)
+            suggestionContainer.addView(createVipChip(s, highlight) { replaceCurrentWord(s) })
         }
     }
 
@@ -315,20 +327,17 @@ class MyKeyboardService : InputMethodService() {
         )
 
         val header = LinearLayout(this).apply {
-            orientation = LinearLayout.HORIZONTAL
-            gravity = Gravity.CENTER_VERTICAL
+            orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL
             setPadding(dp(4), dp(2), dp(4), dp(10))
         }
         val title = TextView(this).apply {
-            text = "✦ VIP STUDIO"
-            setTextColor(accent)
-            typeface = Typeface.create("sans-serif-medium", Typeface.BOLD)
-            letterSpacing = 0.14f
+            text = "✦ VIP STUDIO"; setTextColor(accent)
+            typeface = Typeface.create("sans-serif-medium", Typeface.BOLD); letterSpacing = 0.14f
             setTextSize(TypedValue.COMPLEX_UNIT_SP, 16f)
             layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
         }
-        val closeTop = createVipChip("✕", false) { screenMode = "keyboard"; updateScreenVisibility() }
-        header.addView(title); header.addView(closeTop)
+        header.addView(title)
+        header.addView(createVipChip("✕", false) { screenMode = "keyboard"; updateScreenVisibility() })
         settingsScreen.addView(header)
 
         val scroll = ScrollView(this).apply { layoutParams = LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, dp(335)) }
@@ -355,10 +364,14 @@ class MyKeyboardService : InputMethodService() {
             fontStyle = it; savePref("fontStyle", it); renderKeys(); renderSettingsScreen()
         })
 
-        list.addView(createVipCard("🌊 Эффект нажатия", listOf(
-            "Samsung Волна" to "samsung_wave", "Радужный" to "rainbow", "Неон" to "neon", "Золото" to "gold",
-            "Глитч" to "glitch", "Желе" to "jelly", "Переворот" to "flip", "Дрожь" to "shake",
-            "Хлопок" to "pop", "Плавный" to "smooth", "Пружина" to "bounce", "Выкл" to "none"
+        list.addView(createVipCard("🌊 Волна Samsung (поверх эффектов)", listOf("Включена" to "on", "Выключена" to "off"), if (waveEnabled) "on" else "off") {
+            waveEnabled = (it == "on"); savePref("waveEnabled", it); renderSettingsScreen()
+        })
+
+        list.addView(createVipCard("⚡ Эффект нажатия клавиш", listOf(
+            "Радужный" to "rainbow", "Неон" to "neon", "Золото" to "gold", "Глитч" to "glitch",
+            "Желе" to "jelly", "Переворот" to "flip", "Дрожь" to "shake", "Хлопок" to "pop",
+            "Плавный" to "smooth", "Пружина" to "bounce", "Выкл" to "none"
         ), pressAnim) {
             pressAnim = it; savePref("pressAnim", it); renderSettingsScreen()
         })
@@ -517,17 +530,13 @@ class MyKeyboardService : InputMethodService() {
     }
 
     private fun findLetterAt(rootX: Float, rootY: Float): String? {
-        val loc = IntArray(2)
-        val rootLoc = IntArray(2)
+        val loc = IntArray(2); val rootLoc = IntArray(2)
         rootFrame.getLocationOnScreen(rootLoc)
         for ((keyId, btn) in activeButtons) {
             if (keyId.length != 1 || !keyId[0].isLetter()) continue
             btn.getLocationOnScreen(loc)
-            val bx = (loc[0] - rootLoc[0]).toFloat()
-            val by = (loc[1] - rootLoc[1]).toFloat()
-            if (rootX >= bx && rootX <= bx + btn.width && rootY >= by && rootY <= by + btn.height) {
-                return keyId
-            }
+            val bx = (loc[0] - rootLoc[0]).toFloat(); val by = (loc[1] - rootLoc[1]).toFloat()
+            if (rootX >= bx && rootX <= bx + btn.width && rootY >= by && rootY <= by + btn.height) return keyId
         }
         return null
     }
@@ -629,9 +638,7 @@ class MyKeyboardService : InputMethodService() {
                         if (swipeActive) {
                             touchFxView.addTrailPoint(rx, ry)
                             val ch = findLetterAt(rx, ry)
-                            if (ch != null && (swipeBuffer.isEmpty() || swipeBuffer.last().toString() != ch)) {
-                                swipeBuffer.append(ch)
-                            }
+                            if (ch != null && (swipeBuffer.isEmpty() || swipeBuffer.last().toString() != ch)) swipeBuffer.append(ch)
                         }
                         return@setOnTouchListener true
                     }
@@ -688,14 +695,9 @@ class MyKeyboardService : InputMethodService() {
     }
 
     private fun playPressEffect(v: View, bg: GradientDrawable, baseTop: Int, baseBot: Int, baseStroke: Int, rx: Float, ry: Float) {
+        if (waveEnabled) touchFxView.triggerWave(rx, ry)
         if (pressAnim == "none") return
-        if (pressAnim == "samsung_wave") {
-            touchFxView.triggerWave(rx, ry)
-            v.animate().cancel()
-            v.scaleX = 0.90f; v.scaleY = 0.90f
-            v.animate().scaleX(1f).scaleY(1f).setDuration(170L).setInterpolator(DecelerateInterpolator()).start()
-            return
-        }
+
         when (pressAnim) {
             "rainbow" -> ValueAnimator.ofFloat(0f, 360f).apply {
                 duration = 420L
@@ -841,7 +843,8 @@ class MyKeyboardService : InputMethodService() {
 
     private fun loadPrefs() {
         val p = getSharedPreferences("my_kb_prefs", Context.MODE_PRIVATE)
-        pressAnim = p.getString("pressAnim", "samsung_wave") ?: "samsung_wave"
+        pressAnim = p.getString("pressAnim", "rainbow") ?: "rainbow"
+        waveEnabled = (p.getString("waveEnabled", "on") ?: "on") == "on"
         wavePalette = p.getString("wavePalette", "cyan_green") ?: "cyan_green"
         bgEffect = p.getString("bgEffect", "none") ?: "none"
         fontStyle = p.getString("fontStyle", "lux_light") ?: "lux_light"
