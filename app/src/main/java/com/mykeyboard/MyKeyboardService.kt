@@ -631,7 +631,7 @@ class MyKeyboardService : InputMethodService() {
                         return@setOnTouchListener true
                     }
                     MotionEvent.ACTION_MOVE -> {
-                        if (!swipeActive && hypot(rx - swipeStartX, ry - swipeStartY) > dp(24)) {
+                        if (!swipeActive && hypot(rx - swipeStartX, ry - swipeStartY) > dp(14)) {
                             swipeActive = true
                             touchFxView.startTrail(swipeStartX, swipeStartY)
                         }
@@ -761,99 +761,4 @@ class MyKeyboardService : InputMethodService() {
                 else @Suppress("DEPRECATION") (getSystemService(Context.VIBRATOR_SERVICE) as Vibrator)
                 if (vib.hasVibrator()) {
                     if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-                        vib.vibrate(VibrationEffect.createOneShot(ms, amp), VibrationAttributes.Builder().setUsage(VibrationAttributes.USAGE_TOUCH).build())
-                    } else if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-                        @Suppress("DEPRECATION")
-                        vib.vibrate(VibrationEffect.createOneShot(ms, amp), AudioAttributes.Builder().setUsage(AudioAttributes.USAGE_ASSISTANCE_SONIFICATION).build())
-                    } else {
-                        @Suppress("DEPRECATION") vib.vibrate(ms)
-                    }
-                    vibrated = true
-                }
-            } catch (_: Exception) {}
-            if (!vibrated) v?.performHapticFeedback(HapticFeedbackConstants.KEYBOARD_TAP, HapticFeedbackConstants.FLAG_IGNORE_VIEW_SETTING)
-        }
-        if (soundMode != "off") {
-            try {
-                val am = getSystemService(Context.AUDIO_SERVICE) as AudioManager
-                when (soundMode) {
-                    "standard" -> am.playSoundEffect(AudioManager.FX_KEYPRESS_STANDARD, 1f)
-                    "click" -> am.playSoundEffect(AudioManager.FX_KEY_CLICK, 1f)
-                    "soft" -> toneGen?.startTone(ToneGenerator.TONE_PROP_BEEP, 18)
-                }
-            } catch (_: Exception) {}
-        }
-    }
-
-    private fun applyVisualFont(btn: Button) {
-        btn.setShadowLayer(0f, 0f, 0f, Color.TRANSPARENT)
-        btn.letterSpacing = 0f
-        btn.paint.textSkewX = 0f
-        when (fontStyle) {
-            "lux_light" -> { btn.typeface = Typeface.create("sans-serif-light", Typeface.NORMAL); btn.letterSpacing = 0.06f }
-            "titanium" -> { btn.typeface = Typeface.create("sans-serif-medium", Typeface.NORMAL); btn.letterSpacing = 0.04f }
-            "vogue" -> { btn.typeface = Typeface.SERIF; btn.letterSpacing = 0.05f }
-            "royal" -> { btn.typeface = Typeface.create(Typeface.SERIF, Typeface.BOLD); btn.setShadowLayer(6f, 0f, 2f, Color.argb(140, 212, 175, 55)) }
-            "minimal" -> { btn.typeface = Typeface.create("sans-serif-thin", Typeface.NORMAL); btn.letterSpacing = 0.08f }
-            "grotesk" -> { btn.typeface = Typeface.create("sans-serif-condensed", Typeface.NORMAL); btn.letterSpacing = 0.03f }
-            "prem_italic" -> { btn.typeface = Typeface.create(Typeface.SERIF, Typeface.ITALIC); btn.letterSpacing = 0.04f }
-            "mono" -> { btn.typeface = Typeface.MONOSPACE }
-            "minecraft" -> { btn.typeface = Typeface.create(Typeface.MONOSPACE, Typeface.BOLD); btn.setShadowLayer(0.5f, 5f, 5f, Color.BLACK); btn.letterSpacing = 0.08f }
-            else -> btn.typeface = Typeface.DEFAULT
-        }
-    }
-
-    private fun saveKeyColor(keyId: String, color: Int) = getSharedPreferences("my_kb_prefs", Context.MODE_PRIVATE).edit().putInt("key_int_$keyId", color).apply()
-    private fun getKeyColor(keyId: String): Int? = getSharedPreferences("my_kb_prefs", Context.MODE_PRIVATE).let { if (it.contains("key_int_$keyId")) it.getInt("key_int_$keyId", 0) else null }
-    private fun clearAllKeyColors() {
-        val prefs = getSharedPreferences("my_kb_prefs", Context.MODE_PRIVATE); val ed = prefs.edit()
-        for (k in prefs.all.keys) if (k.startsWith("key_int_")) ed.remove(k)
-        ed.apply()
-    }
-
-    private fun handleKey(key: String) {
-        val ic = currentInputConnection ?: return
-        when (key) {
-            "123" -> { isSymbols = !isSymbols; handler.postDelayed({ renderKeys() }, 90L) }
-            "🌐" -> { isSymbols = false; isRussian = !isRussian; handler.postDelayed({ renderKeys() }, 90L) }
-            " " -> {
-                if (autoCorrectEnabled) {
-                    val fixed = AutoCorrectEngine.autoCorrect(getCurrentWord(), isRussian)
-                    if (fixed != null) { replaceCurrentWord(fixed); return }
-                }
-                ic.commitText(" ", 1); updateT9Bar()
-            }
-            "↵" -> { ic.sendKeyEvent(KeyEvent(KeyEvent.ACTION_DOWN, KeyEvent.KEYCODE_ENTER)); ic.sendKeyEvent(KeyEvent(KeyEvent.ACTION_UP, KeyEvent.KEYCODE_ENTER)); updateT9Bar() }
-            "⇧" -> {
-                val now = System.currentTimeMillis()
-                if (isCapsLocked) { isCapsLocked = false; isCaps = false }
-                else if (isCaps && (now - lastShiftTapTime) < 400L) { isCapsLocked = true; isCaps = true }
-                else isCaps = !isCaps
-                lastShiftTapTime = now
-                updateLabelsOnly()
-            }
-            else -> {
-                val raw = if (isCaps && !isSymbols && key.length == 1) key.uppercase() else key
-                ic.commitText(raw, 1)
-                if (isCaps && !isCapsLocked) { isCaps = false; updateLabelsOnly() }
-                updateT9Bar()
-            }
-        }
-    }
-
-    private fun loadPrefs() {
-        val p = getSharedPreferences("my_kb_prefs", Context.MODE_PRIVATE)
-        pressAnim = p.getString("pressAnim", "rainbow") ?: "rainbow"
-        waveEnabled = (p.getString("waveEnabled", "on") ?: "on") == "on"
-        wavePalette = p.getString("wavePalette", "cyan_green") ?: "cyan_green"
-        bgEffect = p.getString("bgEffect", "none") ?: "none"
-        fontStyle = p.getString("fontStyle", "lux_light") ?: "lux_light"
-        vibroMode = p.getString("vibroMode", "medium") ?: "medium"
-        soundMode = p.getString("soundMode", "standard") ?: "standard"
-        themeName = p.getString("theme", "vip_gold") ?: "vip_gold"
-        autoCorrectEnabled = (p.getString("autoCorrect", "on") ?: "on") == "on"
-    }
-
-    private fun savePref(key: String, value: String) = getSharedPreferences("my_kb_prefs", Context.MODE_PRIVATE).edit().putString(key, value).apply()
-    private fun dp(value: Int): Int = TypedValue.applyDimension(TypedValue.COMPLEX_UNIT_DIP, value.toFloat(), resources.displayMetrics).toInt()
-}
+                        vib.vibrate(VibrationEffect.createOneShot(ms, amp
