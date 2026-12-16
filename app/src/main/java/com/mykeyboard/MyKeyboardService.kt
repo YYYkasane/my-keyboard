@@ -10,11 +10,13 @@ import android.graphics.Color
 import android.graphics.Typeface
 import android.graphics.drawable.GradientDrawable
 import android.inputmethodservice.InputMethodService
+import android.media.AudioAttributes
 import android.media.AudioManager
 import android.media.ToneGenerator
 import android.os.Build
 import android.os.Handler
 import android.os.Looper
+import android.os.VibrationAttributes
 import android.os.VibrationEffect
 import android.os.Vibrator
 import android.os.VibratorManager
@@ -41,6 +43,8 @@ class MyKeyboardService : InputMethodService() {
 
     private var isRussian = true
     private var isCaps = false
+    private var isCapsLocked = false
+    private var lastShiftTapTime = 0L
     private var isSymbols = false
     private var screenMode = "keyboard"
     private var paintMode = false
@@ -471,7 +475,11 @@ class MyKeyboardService : InputMethodService() {
             fontStyle = it; savePref("fontStyle", it); renderKeys(); renderSettingsScreen()
         })
 
-        list.addView(createVipCard("Анимация нажатия", listOf("Радужный" to "rainbow", "Неон" to "neon", "Плавный" to "smooth", "Пружина" to "bounce", "Вспышка" to "flash", "Волна" to "pulse", "Выкл" to "none"), pressAnim) {
+        list.addView(createVipCard("Анимация нажатия", listOf(
+            "Радужный" to "rainbow", "Неон" to "neon", "Золото" to "gold", "Глитч" to "glitch",
+            "Желе" to "jelly", "Переворот" to "flip", "Дрожь" to "shake", "Хлопок" to "pop",
+            "Плавный" to "smooth", "Пружина" to "bounce", "Вспышка" to "flash", "Волна" to "pulse", "Выкл" to "none"
+        ), pressAnim) {
             pressAnim = it; savePref("pressAnim", it); renderSettingsScreen()
         })
 
@@ -484,11 +492,11 @@ class MyKeyboardService : InputMethodService() {
         })
 
         list.addView(createVipCard("Вибрация", listOf("Выкл" to "off", "Слабая" to "light", "Средняя" to "medium", "Сильная" to "strong"), vibroMode) {
-            vibroMode = it; savePref("vibroMode", it); triggerFeedback(null); renderSettingsScreen()
+            vibroMode = it; savePref("vibroMode", it); triggerFeedback(settingsScreen); renderSettingsScreen()
         })
 
         list.addView(createVipCard("Звук", listOf("Выкл" to "off", "Стандарт" to "standard", "Клик" to "click", "Мягкий" to "soft"), soundMode) {
-            soundMode = it; savePref("soundMode", it); triggerFeedback(null); renderSettingsScreen()
+            soundMode = it; savePref("soundMode", it); triggerFeedback(settingsScreen); renderSettingsScreen()
         })
 
         val colorRow = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL; setPadding(0, dp(4), 0, dp(6)) }
@@ -592,8 +600,11 @@ class MyKeyboardService : InputMethodService() {
                 layoutParams = LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, dp(64)).apply { setMargins(0, dp(2), 0, dp(2)) }
             }
             for (key in row) {
-                val raw = if (isCaps && !isSymbols && key.length == 1) key.uppercase() else key
-                val display = if (key.length == 1 && !isSymbols) transformTextByFont(raw) else raw
+                val display = when {
+                    key == "⇧" -> if (isCapsLocked) "⇪" else if (isCaps) "⬆" else "⇧"
+                    key.length == 1 && !isSymbols -> transformTextByFont(if (isCaps) key.uppercase() else key)
+                    else -> key
+                }
                 val isSpec = key == "⇧" || key == "⌫"
                 val btn = createKeyButton(key, display, if (isSpec) 1.25f else 1f, isSpec, false)
                 activeButtons.add(key to btn); rowLayout.addView(btn)
@@ -622,7 +633,9 @@ class MyKeyboardService : InputMethodService() {
 
     private fun updateLabelsOnly() {
         for ((keyId, btn) in activeButtons) {
-            if (!isSymbols && keyId.length == 1 && keyId[0].isLetter()) {
+            if (keyId == "⇧") {
+                btn.text = if (isCapsLocked) "⇪" else if (isCaps) "⬆" else "⇧"
+            } else if (!isSymbols && keyId.length == 1 && keyId[0].isLetter()) {
                 btn.text = transformTextByFont(if (isCaps) keyId.uppercase() else keyId)
             }
         }
@@ -655,7 +668,7 @@ class MyKeyboardService : InputMethodService() {
         }
 
         val btn = Button(this).apply {
-            text = label; isAllCaps = false; stateListAnimator = null
+            text = label; isAllCaps = false; stateListAnimator = null; isHapticFeedbackEnabled = true
             setTextColor(if (keyId == " ") Color.parseColor("#A1A1AA") else Color.WHITE)
             setTextSize(TypedValue.COMPLEX_UNIT_SP, when { keyId == " " -> 14f; isNumberRow -> 17f; fontStyle == "minecraft" -> 18f; else -> 21f })
             gravity = Gravity.CENTER; background = bg; setPadding(0, 0, 0, 0)
@@ -716,8 +729,8 @@ class MyKeyboardService : InputMethodService() {
 
     private fun playPressEffect(v: View, bg: GradientDrawable, baseTop: Int, baseBot: Int, baseStroke: Int) {
         if (pressAnim == "none") return
-        if (pressAnim == "rainbow") {
-            ValueAnimator.ofFloat(0f, 360f).apply {
+        when (pressAnim) {
+            "rainbow" -> ValueAnimator.ofFloat(0f, 360f).apply {
                 duration = 380L
                 addUpdateListener { a ->
                     val r = Color.HSVToColor(floatArrayOf(a.animatedValue as Float, 0.85f, 1f))
@@ -727,31 +740,42 @@ class MyKeyboardService : InputMethodService() {
                     override fun onAnimationEnd(animation: Animator) { bg.colors = intArrayOf(baseTop, baseBot); bg.setStroke(dp(1), baseStroke) }
                 })
             }.start()
-        } else if (pressAnim == "neon") {
-            val neon = getThemeAccent()
-            ValueAnimator.ofArgb(neon, baseTop).apply {
-                duration = 280L
-                addUpdateListener { a -> val c = a.animatedValue as Int; bg.colors = intArrayOf(c, blendColors(c, Color.BLACK, 0.25f)); bg.setStroke(dp(2), neon) }
-                addListener(object : AnimatorListenerAdapter() {
-                    override fun onAnimationEnd(animation: Animator) { bg.colors = intArrayOf(baseTop, baseBot); bg.setStroke(dp(1), baseStroke) }
-                })
-            }.start()
-        } else {
-            val hi = blendColors(baseTop, Color.WHITE, if (pressAnim == "flash") 0.55f else 0.25f)
-            ValueAnimator.ofArgb(hi, baseTop).apply {
-                duration = if (pressAnim == "flash") 260L else 200L
-                addUpdateListener { bg.colors = intArrayOf(it.animatedValue as Int, baseBot) }
-                addListener(object : AnimatorListenerAdapter() {
-                    override fun onAnimationEnd(animation: Animator) { bg.colors = intArrayOf(baseTop, baseBot) }
-                })
-            }.start()
+            "neon", "gold" -> {
+                val c0 = if (pressAnim == "gold") Color.parseColor("#FACC15") else getThemeAccent()
+                ValueAnimator.ofArgb(c0, baseTop).apply {
+                    duration = 280L
+                    addUpdateListener { a -> val c = a.animatedValue as Int; bg.colors = intArrayOf(c, blendColors(c, Color.BLACK, 0.25f)); bg.setStroke(dp(2), c0) }
+                    addListener(object : AnimatorListenerAdapter() {
+                        override fun onAnimationEnd(animation: Animator) { bg.colors = intArrayOf(baseTop, baseBot); bg.setStroke(dp(1), baseStroke) }
+                    })
+                }.start()
+            }
+            "glitch" -> {
+                bg.colors = intArrayOf(Color.CYAN, Color.MAGENTA); bg.setStroke(dp(2), Color.WHITE)
+                handler.postDelayed({ bg.colors = intArrayOf(baseTop, baseBot); bg.setStroke(dp(1), baseStroke) }, 110L)
+            }
+            else -> {
+                val hi = blendColors(baseTop, Color.WHITE, if (pressAnim == "flash") 0.55f else 0.25f)
+                ValueAnimator.ofArgb(hi, baseTop).apply {
+                    duration = if (pressAnim == "flash") 260L else 200L
+                    addUpdateListener { bg.colors = intArrayOf(it.animatedValue as Int, baseBot) }
+                    addListener(object : AnimatorListenerAdapter() {
+                        override fun onAnimationEnd(animation: Animator) { bg.colors = intArrayOf(baseTop, baseBot) }
+                    })
+                }.start()
+            }
         }
 
         v.animate().cancel()
+        v.rotation = 0f; v.rotationY = 0f; v.translationX = 0f
         when (pressAnim) {
-            "smooth", "rainbow", "neon" -> { v.scaleX = 0.88f; v.scaleY = 0.88f; v.animate().scaleX(1f).scaleY(1f).setDuration(180L).setInterpolator(DecelerateInterpolator()).start() }
+            "smooth", "rainbow", "neon", "gold" -> { v.scaleX = 0.88f; v.scaleY = 0.88f; v.animate().scaleX(1f).scaleY(1f).setDuration(180L).setInterpolator(DecelerateInterpolator()).start() }
             "bounce" -> { v.scaleX = 0.80f; v.scaleY = 0.80f; v.animate().scaleX(1f).scaleY(1f).setDuration(260L).setInterpolator(OvershootInterpolator(2.5f)).start() }
             "pulse" -> { v.scaleX = 1.16f; v.scaleY = 1.16f; v.animate().scaleX(1f).scaleY(1f).setDuration(200L).setInterpolator(DecelerateInterpolator()).start() }
+            "jelly" -> { v.scaleX = 1.22f; v.scaleY = 0.78f; v.animate().scaleX(1f).scaleY(1f).setDuration(280L).setInterpolator(OvershootInterpolator(3f)).start() }
+            "flip" -> { v.rotationY = -55f; v.animate().rotationY(0f).setDuration(240L).setInterpolator(DecelerateInterpolator()).start() }
+            "shake", "glitch" -> { v.translationX = dp(4).toFloat(); v.animate().translationX(0f).setDuration(150L).setInterpolator(OvershootInterpolator(5f)).start() }
+            "pop" -> { v.scaleX = 1.28f; v.scaleY = 1.28f; v.alpha = 0.6f; v.animate().scaleX(1f).scaleY(1f).alpha(1f).setDuration(200L).setInterpolator(DecelerateInterpolator()).start() }
         }
     }
 
@@ -762,13 +786,31 @@ class MyKeyboardService : InputMethodService() {
 
     private fun triggerFeedback(v: View?) {
         if (vibroMode != "off") {
-            val ms = when (vibroMode) { "light" -> 12L; "strong" -> 42L; else -> 24L }
+            val ms = when (vibroMode) { "light" -> 18L; "strong" -> 50L; else -> 30L }
+            val amp = when (vibroMode) { "light" -> 120; "strong" -> 255; else -> 200 }
+            var vibrated = false
             try {
                 val vib = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) (getSystemService(Context.VIBRATOR_MANAGER_SERVICE) as VibratorManager).defaultVibrator
                 else @Suppress("DEPRECATION") (getSystemService(Context.VIBRATOR_SERVICE) as Vibrator)
-                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) vib.vibrate(VibrationEffect.createOneShot(ms, when (vibroMode) { "light" -> 70; "strong" -> 255; else -> 160 }))
-                else @Suppress("DEPRECATION") vib.vibrate(ms)
-            } catch (_: Exception) { v?.performHapticFeedback(HapticFeedbackConstants.KEYBOARD_TAP) }
+                if (vib.hasVibrator()) {
+                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                        val attrs = VibrationAttributes.Builder().setUsage(VibrationAttributes.USAGE_TOUCH).build()
+                        vib.vibrate(VibrationEffect.createOneShot(ms, amp), attrs)
+                    } else if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                        @Suppress("DEPRECATION")
+                        val attrs = AudioAttributes.Builder().setUsage(AudioAttributes.USAGE_ASSISTANCE_SONIFICATION).build()
+                        @Suppress("DEPRECATION")
+                        vib.vibrate(VibrationEffect.createOneShot(ms, amp), attrs)
+                    } else {
+                        @Suppress("DEPRECATION")
+                        vib.vibrate(ms)
+                    }
+                    vibrated = true
+                }
+            } catch (_: Exception) {}
+            if (!vibrated) {
+                v?.performHapticFeedback(HapticFeedbackConstants.KEYBOARD_TAP, HapticFeedbackConstants.FLAG_IGNORE_VIEW_SETTING)
+            }
         }
         if (soundMode != "off") {
             try {
@@ -814,11 +856,24 @@ class MyKeyboardService : InputMethodService() {
                 ic.commitText(" ", 1); updateSuggestions()
             }
             "↵" -> { ic.sendKeyEvent(KeyEvent(KeyEvent.ACTION_DOWN, KeyEvent.KEYCODE_ENTER)); ic.sendKeyEvent(KeyEvent(KeyEvent.ACTION_UP, KeyEvent.KEYCODE_ENTER)); updateSuggestions() }
-            "⇧" -> { isCaps = !isCaps; updateLabelsOnly() }
+            "⇧" -> {
+                val now = System.currentTimeMillis()
+                if (isCapsLocked) {
+                    isCapsLocked = false
+                    isCaps = false
+                } else if (isCaps && (now - lastShiftTapTime) < 400L) {
+                    isCapsLocked = true
+                    isCaps = true
+                } else {
+                    isCaps = !isCaps
+                }
+                lastShiftTapTime = now
+                updateLabelsOnly()
+            }
             else -> {
                 val raw = if (isCaps && !isSymbols && key.length == 1) key.uppercase() else key
                 ic.commitText(if (!isSymbols && key.length == 1) transformTextByFont(raw) else raw, 1)
-                if (isCaps) { isCaps = false; updateLabelsOnly() }
+                if (isCaps && !isCapsLocked) { isCaps = false; updateLabelsOnly() }
                 updateSuggestions()
             }
         }
