@@ -20,6 +20,8 @@ object AutoCorrectEngine {
     )
 
     private val ruWords = (
+        "он она оно они мы вы ты я на не ни по за от до из во со ко об ну же бы ли то те та ту им их ее ей " +
+        "да нет но или при без под над про для как так вот все всё еще ещё уже кто что где куда тут там " +
         "привет пока спасибо пожалуйста хорошо хороший хорошая хорошие нормально нормальный нормальная нормальные " +
         "отлично супер круто класс понятно ясно ладно давай сегодня завтра вчера сейчас потом когда почему зачем " +
         "потому который которая которые человек люди время деньги работа школа урок уроки домашка телефон компьютер " +
@@ -39,26 +41,28 @@ object AutoCorrectEngine {
         "открыть закрыть начать закончить продолжить проверить показать рассказать конечно наверное возможно " +
         "обязательно точно реально серьезно честно правда вообще короче типа кстати например именно особенно почти " +
         "совсем слишком немного много мало пару несколько каждый любой другой другими другая другое такой какая " +
-        "какое какие какой этот эта это эти тот там тут здесь везде нигде куда откуда сюда туда обратно вперед назад " +
+        "какое какие какой этот эта это эти тот здесь везде нигде откуда сюда туда обратно вперед назад " +
         "вверх вниз налево направо рядом около после перед через между против вместе вместо кроме ради возле внутри " +
         "снаружи вокруг слайд свайп линия буква буквы градиент волна волну меню стиль стильно дорого аккуратно " +
         "процент знак знаки самый самая самое самые обычный обычная обычное обычные обыкновенный системный системные " +
-        "системных функция функцию использовать чтобы блин можешь мог могу нужно надо хочу буду стал стать есть " +
-        "было были будет нет да если или но для про без под над при"
+        "системных функция функцию использовать чтобы блин мог могу буду стал стать есть было были дом год мир час " +
+        "раз два три четыре пять шесть семь восемь девять десять кот пес чай еда вода рука нога глаз"
     ).split(" ").toSet()
 
     private val enWords = (
-        "hello hi hey bye goodbye thanks thank please sorry good great awesome perfect nice cool fine okay " +
-        "morning afternoon evening night today tomorrow yesterday now later soon always never sometimes maybe " +
+        "he she it we you me my us is am are be do go no so to in on at by of or as if up an ok hi " +
+        "the and for not but all can had her was one our out day get has him his how man new now old see two way who " +
+        "hello hey bye goodbye thanks thank please sorry good great awesome perfect nice cool fine okay " +
+        "morning afternoon evening night today tomorrow yesterday later soon always never sometimes maybe " +
         "because before after while until since about above below between under over through into from with " +
         "without friend friends student students teacher school class homework work time money life world " +
         "phone computer keyboard settings theme themes color colors font fonts style animation rainbow music " +
         "video game games code coding script app file folder download install update version error bug fix " +
         "problem help make create change edit delete remove clear space language english russian faster slower " +
         "wider bigger smaller better best worse worst more less very really much many some every each other " +
-        "another same different new old right wrong true false yes yeah nope sure probably actually literally " +
-        "seriously honestly think know want need like love hate feel look see watch hear listen speak talk " +
-        "write read type send get give take come going gone doing done making working playing watching writing " +
+        "another same different right wrong true false yes yeah nope sure probably actually literally " +
+        "seriously honestly think know want need like love hate feel look watch hear listen speak talk " +
+        "write read type send give take come going gone doing done making working playing watching writing " +
         "typing looking trying using having being swipe slide wave gradient luxury vip menu system normal"
     ).split(" ").toSet()
 
@@ -192,29 +196,56 @@ object AutoCorrectEngine {
         val path = rawPath.lowercase()
         val first = path.first()
         val last = path.last()
-        val dict = if (isRussian) ruWords else enWords
+        val dict = (if (isRussian) ruWords else enWords) + userWords
 
-        val scored = mutableListOf<Pair<String, Int>>()
+        val scored = mutableListOf<Pair<String, Float>>()
         for (word in dict) {
             if (word.length < 2) continue
-            if (word.first() != first || word.last() != last) continue
-            if (isSubsequence(word, path)) scored.add(word to abs(path.length - word.length))
-        }
-        if (scored.isEmpty()) {
-            for (word in dict) {
-                if (word.length < 3 || word.first() != first) continue
-                if (isSubsequence(word, path)) scored.add(word to (abs(path.length - word.length) + 4))
+            val startDist = keyDist(word.first(), first, isRussian)
+            val endDist = keyDist(word.last(), last, isRussian)
+            if (startDist > 0.5f || endDist > 0.5f) continue
+
+            val score = swipeMatchScore(word, path, isRussian)
+            if (score < 99f) {
+                val total = score + startDist * 1.2f + endDist * 1.2f + abs(path.length - word.length) * 0.25f
+                scored.add(word to total)
             }
         }
         return scored.sortedBy { it.second }.map { it.first }.distinct().take(3)
     }
 
-    private fun isSubsequence(word: String, path: String): Boolean {
-        var wi = 0
-        for (pi in path.indices) {
-            if (wi < word.length && path[pi] == word[wi]) wi++
-            if (wi == word.length) return true
+    private fun swipeMatchScore(word: String, path: String, isRussian: Boolean): Float {
+        var pi = 0
+        var penalty = 0f
+        var missed = 0
+        val maxMissed = if (word.length >= 5) 1 else 0
+
+        for (wi in word.indices) {
+            val target = word[wi]
+            var foundIdx = -1
+            var bestD = 1.0f
+
+            for (j in pi until path.length) {
+                val d = keyDist(target, path[j], isRussian)
+                if (d == 0f) {
+                    foundIdx = j
+                    bestD = 0f
+                    break
+                } else if (d < 0.5f && foundIdx == -1) {
+                    foundIdx = j
+                    bestD = d
+                }
+            }
+
+            if (foundIdx != -1) {
+                penalty += bestD
+                pi = foundIdx + 1
+            } else {
+                missed++
+                if (missed > maxMissed) return 100f
+                penalty += 1.5f
+            }
         }
-        return wi == word.length
+        return penalty
     }
 }
