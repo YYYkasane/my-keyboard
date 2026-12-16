@@ -1,8 +1,23 @@
 package com.mykeyboard
 
+import android.content.Context
 import kotlin.math.abs
+import kotlin.math.hypot
 
 object AutoCorrectEngine {
+
+    private val userWords = mutableSetOf<String>()
+
+    private val ruLayout = listOf(
+        "йцукенгшщзхъ",
+        "фывапролджэ",
+        "ячсмитьбю"
+    )
+    private val enLayout = listOf(
+        "qwertyuiop",
+        "asdfghjkl",
+        "zxcvbnm"
+    )
 
     private val ruWords = (
         "привет пока спасибо пожалуйста хорошо хороший хорошая хорошие нормально нормальный нормальная нормальные " +
@@ -12,21 +27,24 @@ object AutoCorrectEngine {
         "добавить добавь нужно можно нельзя просто очень только всегда никогда может быть будет знаю знать думаю " +
         "думать хочу хотеть надо помочь помоги смотреть писать играть цвет цвета кнопка кнопки экран язык звук " +
         "шрифт шрифты тема темы фото картинка быстро быстрее удалить удаление текст слово слова правильно неправильно " +
-        "примерно больше меньше шире выше ниже вибрация эффект эффекты радужный пробел автоисправление исправление " +
-        "работает работать ребята друг друзья мама папа брат сестра учитель классный крутой новый старый большой " +
-        "маленький дорогие дорогой дорогая дела дело делаешь делаете занимаетесь занимаешься смотришь пишешь играешь " +
-        "идешь пойдешь придешь скажи скажешь можешь хочешь знаешь думаешь любишь видишь слышишь понимаешь " +
-        "приветствую здравствуйте доброе добрый добрая утро день вечер ночь спокойной удачи успехов вопрос ответ " +
-        "задача пример решение чертеж математика алгебра геометрия физика химия русский английский история биология " +
-        "география информатика код программа скрипт игра игры видео ролик канал ютуб телеграм сообщение чат группа " +
-        "бот сервер интернет вайфай батарея зарядка память файл файлы папка скачать установить обновить версия " +
-        "ошибка проблема починить исправить убрать поменять изменить выбрать включить выключить открыть закрыть " +
-        "начать закончить продолжить проверить показать рассказать конечно наверное возможно обязательно точно " +
-        "реально серьезно честно правда вообще короче типа кстати например именно особенно почти совсем слишком " +
-        "немного много мало пару несколько каждый любой другой такой какая какое какие какой этот эта это эти " +
-        "тот там тут здесь везде нигде куда откуда сюда туда обратно вперед назад вверх вниз налево направо " +
-        "рядом около после перед через между против вместе вместо кроме ради возле внутри снаружи вокруг " +
-        "слайд свайп линия буква буквы градиент волна меню стиль стильно дорого аккуратно процент знак знаки"
+        "примерно больше меньше шире выше ниже вибрация эффект эффекты эффектами радужный пробел автоисправление " +
+        "исправление работает работать работающий ребята друг друзья мама папа брат сестра учитель классный крутой " +
+        "новый старый большой маленький дорогие дорогой дорогая дела дело делаешь делаете занимаетесь занимаешься " +
+        "смотришь пишешь играешь идешь пойдешь придешь скажи скажешь можешь хочешь знаешь думаешь любишь видишь " +
+        "слышишь понимаешь приветствую здравствуйте доброе добрый добрая утро день вечер ночь спокойной удачи успехов " +
+        "вопрос ответ задача пример решение чертеж математика алгебра геометрия физика химия русский английский " +
+        "история биология география информатика код программа скрипт игра игры видео ролик канал ютуб телеграм " +
+        "сообщение чат группа бот сервер интернет вайфай батарея зарядка память файл файлы папка скачать установить " +
+        "обновить версия ошибка проблема починить исправить убрать поменять изменить выбрать включить выключить " +
+        "открыть закрыть начать закончить продолжить проверить показать рассказать конечно наверное возможно " +
+        "обязательно точно реально серьезно честно правда вообще короче типа кстати например именно особенно почти " +
+        "совсем слишком немного много мало пару несколько каждый любой другой другими другая другое такой какая " +
+        "какое какие какой этот эта это эти тот там тут здесь везде нигде куда откуда сюда туда обратно вперед назад " +
+        "вверх вниз налево направо рядом около после перед через между против вместе вместо кроме ради возле внутри " +
+        "снаружи вокруг слайд свайп линия буква буквы градиент волна волну меню стиль стильно дорого аккуратно " +
+        "процент знак знаки самый самая самое самые обычный обычная обычное обычные обыкновенный системный системные " +
+        "системных функция функцию использовать чтобы блин можешь мог могу нужно надо хочу буду стал стать есть " +
+        "было были будет нет да если или но для про без под над при"
     ).split(" ").toSet()
 
     private val enWords = (
@@ -41,31 +59,32 @@ object AutoCorrectEngine {
         "another same different new old right wrong true false yes yeah nope sure probably actually literally " +
         "seriously honestly think know want need like love hate feel look see watch hear listen speak talk " +
         "write read type send get give take come going gone doing done making working playing watching writing " +
-        "typing looking trying using having being swipe slide wave gradient luxury vip menu"
+        "typing looking trying using having being swipe slide wave gradient luxury vip menu system normal"
     ).split(" ").toSet()
-
-    private val directTypos = mapOf(
-        "привте" to "привет", "привеи" to "привет", "превет" to "привет", "привт" to "привет", "прмет" to "привет",
-        "дорргие" to "дорогие", "дарагие" to "дорогие", "спс" to "спасибо", "пасиба" to "спасибо",
-        "спасиба" to "спасибо", "спосибо" to "спасибо", "што" to "что", "щас" to "сейчас", "сичас" to "сейчас",
-        "сейчс" to "сейчас", "хорашо" to "хорошо", "харашо" to "хорошо", "пака" to "пока", "кагда" to "когда",
-        "патом" to "потом", "патому" to "потому", "севодня" to "сегодня", "завтро" to "завтра",
-        "вчира" to "вчера", "клавиотура" to "клавиатура", "тилефон" to "телефон", "щрифты" to "шрифты",
-        "кнорки" to "кнопки", "примпрно" to "примерно", "правельно" to "правильно", "работат" to "работает",
-        "morninf" to "morning", "mornig" to "morning", "teh" to "the", "helo" to "hello", "thx" to "thanks",
-        "pls" to "please", "becouse" to "because", "frend" to "friend", "recieve" to "receive",
-        "studnets" to "students", "keybord" to "keyboard", "wrold" to "world"
-    )
 
     private val ruEndings = listOf(
         "ые", "ие", "ой", "ая", "ое", "ее", "ом", "ем", "ам", "ям", "ами", "ями",
         "ах", "ях", "ов", "ев", "ей", "ую", "юю", "ого", "его", "ому", "ему", "ым", "им"
     )
 
+    fun loadUserDict(context: Context) {
+        val saved = context.getSharedPreferences("my_kb_prefs", Context.MODE_PRIVATE)
+            .getStringSet("user_dict", emptySet()) ?: emptySet()
+        userWords.clear()
+        userWords.addAll(saved)
+    }
+
+    fun learnWord(context: Context, word: String) {
+        val clean = word.trim().lowercase()
+        if (clean.length < 2) return
+        userWords.add(clean)
+        context.getSharedPreferences("my_kb_prefs", Context.MODE_PRIVATE)
+            .edit().putStringSet("user_dict", userWords.toSet()).apply()
+    }
+
     fun isStretchedWord(word: String): Boolean {
         if (word.length < 3) return false
         val lower = word.lowercase()
-        if (lower.length >= 4 && lower[lower.length - 1] == lower[lower.length - 2]) return true
         var run = 1
         for (i in 1 until lower.length) {
             if (lower[i] == lower[i - 1]) {
@@ -78,48 +97,92 @@ object AutoCorrectEngine {
 
     private fun looksLikeValidForm(lower: String, isRussian: Boolean): Boolean {
         if (!isRussian || lower.length < 5) return false
-        val hasValidEnding = ruEndings.any { lower.endsWith(it) }
-        if (!hasValidEnding) return false
+        if (!ruEndings.any { lower.endsWith(it) }) return false
         val stem = lower.substring(0, lower.length - 2)
         return stem.length >= 4 && ruWords.any { it.startsWith(stem) }
     }
 
-    fun autoCorrect(word: String, isRussian: Boolean): String? {
-        if (word.length < 2 || isStretchedWord(word)) return null
-        val lower = word.lowercase()
-        directTypos[lower]?.let { return it }
+    private fun keyDist(c1: Char, c2: Char, isRussian: Boolean): Float {
+        if (c1 == c2) return 0f
+        val layout = if (isRussian) ruLayout else enLayout
+        var r1 = -1; var x1 = -1; var r2 = -1; var x2 = -1
+        for (r in layout.indices) {
+            val i1 = layout[r].indexOf(c1)
+            if (i1 >= 0) { r1 = r; x1 = i1 }
+            val i2 = layout[r].indexOf(c2)
+            if (i2 >= 0) { r2 = r; x2 = i2 }
+        }
+        if (r1 < 0 || r2 < 0) return 1.0f
+        val d = hypot((r1 - r2).toDouble(), (x1 - x2).toDouble()).toFloat()
+        return if (d <= 1.5f) 0.45f else 1.0f
+    }
 
-        val dict = if (isRussian) ruWords else enWords
-        if (dict.contains(lower) || looksLikeValidForm(lower, isRussian)) return null
-        if (lower.length < 4) return null
-
-        var best: String? = null
-        for (candidate in dict) {
-            if (abs(candidate.length - lower.length) > 1) continue
-            if (levenshtein(lower, candidate) == 1) {
-                best = candidate
-                break
+    private fun weightedDistance(a: String, b: String, isRussian: Boolean): Float {
+        val m = a.length
+        val n = b.length
+        val dp = Array(m + 1) { FloatArray(n + 1) }
+        for (i in 0..m) dp[i][0] = i.toFloat()
+        for (j in 0..n) dp[0][j] = j.toFloat()
+        for (i in 1..m) {
+            for (j in 1..n) {
+                val subCost = keyDist(a[i - 1], b[j - 1], isRussian)
+                var best = minOf(dp[i - 1][j] + 0.9f, dp[i][j - 1] + 0.9f, dp[i - 1][j - 1] + subCost)
+                if (i > 1 && j > 1 && a[i - 1] == b[j - 2] && a[i - 2] == b[j - 1]) {
+                    best = minOf(best, dp[i - 2][j - 2] + 0.6f)
+                }
+                dp[i][j] = best
             }
         }
-        return best
+        return dp[m][n]
+    }
+
+    fun autoCorrect(word: String, isRussian: Boolean): String? {
+        if (word.length < 3 || isStretchedWord(word)) return null
+        val lower = word.lowercase()
+        val dict = if (isRussian) ruWords else enWords
+        if (dict.contains(lower) || userWords.contains(lower) || looksLikeValidForm(lower, isRussian)) return null
+
+        val maxCost = when {
+            lower.length <= 4 -> 1.0f
+            lower.length <= 7 -> 1.6f
+            else -> 2.1f
+        }
+
+        var bestWord: String? = null
+        var bestScore = maxCost + 0.01f
+
+        for (candidate in dict) {
+            if (abs(candidate.length - lower.length) > 2) continue
+            val score = weightedDistance(lower, candidate, isRussian)
+            if (score < bestScore) {
+                bestScore = score
+                bestWord = candidate
+            }
+        }
+        return bestWord
     }
 
     fun suggest(word: String, isRussian: Boolean): List<String> {
         if (word.length < 2 || isStretchedWord(word)) return emptyList()
         val lower = word.lowercase()
+        val dict = if (isRussian) ruWords else enWords
         val out = mutableListOf<String>()
 
-        directTypos[lower]?.let { out.add(it) }
-        val dict = if (isRussian) ruWords else enWords
+        if (!dict.contains(lower) && !userWords.contains(lower) && !looksLikeValidForm(lower, isRussian)) {
+            autoCorrect(lower, isRussian)?.let { out.add(it) }
+        }
 
-        for (w in dict) {
+        for (w in userWords) {
             if (w.startsWith(lower) && w != lower && !out.contains(w)) {
                 out.add(w)
                 if (out.size >= 3) return out
             }
         }
-        if (!dict.contains(lower) && !looksLikeValidForm(lower, isRussian)) {
-            autoCorrect(lower, isRussian)?.let { if (!out.contains(it)) out.add(0, it) }
+        for (w in dict) {
+            if (w.startsWith(lower) && w != lower && !out.contains(w)) {
+                out.add(w)
+                if (out.size >= 3) break
+            }
         }
         return out.take(3)
     }
@@ -135,18 +198,12 @@ object AutoCorrectEngine {
         for (word in dict) {
             if (word.length < 2) continue
             if (word.first() != first || word.last() != last) continue
-            if (isSubsequence(word, path)) {
-                val penalty = abs(path.length - word.length)
-                scored.add(word to penalty)
-            }
+            if (isSubsequence(word, path)) scored.add(word to abs(path.length - word.length))
         }
         if (scored.isEmpty()) {
             for (word in dict) {
-                if (word.length < 3) continue
-                if (word.first() != first) continue
-                if (isSubsequence(word, path)) {
-                    scored.add(word to (abs(path.length - word.length) + 4))
-                }
+                if (word.length < 3 || word.first() != first) continue
+                if (isSubsequence(word, path)) scored.add(word to (abs(path.length - word.length) + 4))
             }
         }
         return scored.sortedBy { it.second }.map { it.first }.distinct().take(3)
@@ -159,20 +216,5 @@ object AutoCorrectEngine {
             if (wi == word.length) return true
         }
         return wi == word.length
-    }
-
-    private fun levenshtein(a: String, b: String): Int {
-        val dp = IntArray(b.length + 1) { it }
-        for (i in 1..a.length) {
-            var prev = dp[0]
-            dp[0] = i
-            for (j in 1..b.length) {
-                val temp = dp[j]
-                val cost = if (a[i - 1] == b[j - 1]) 0 else 1
-                dp[j] = minOf(dp[j] + 1, dp[j - 1] + 1, prev + cost)
-                prev = temp
-            }
-        }
-        return dp[b.length]
     }
 }
