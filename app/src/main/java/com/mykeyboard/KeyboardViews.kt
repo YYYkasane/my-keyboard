@@ -1,203 +1,220 @@
 package com.mykeyboard
 
-import android.animation.Animator
-import android.animation.AnimatorListenerAdapter
-import android.animation.ValueAnimator
 import android.content.Context
-import android.content.Intent
 import android.graphics.Bitmap
-import android.graphics.BitmapFactory
+import android.graphics.Canvas
 import android.graphics.Color
-import android.graphics.Typeface
-import android.graphics.drawable.GradientDrawable
-import android.inputmethodservice.InputMethodService
-import android.media.AudioAttributes
-import android.media.AudioManager
-import android.media.ToneGenerator
-import android.os.Build
-import android.os.Handler
-import android.os.Looper
-import android.os.VibrationAttributes
-import android.os.VibrationEffect
-import android.os.Vibrator
-import android.os.VibratorManager
-import android.util.TypedValue
-import android.view.Gravity
-import android.view.HapticFeedbackConstants
-import android.view.KeyEvent
+import android.graphics.LinearGradient
+import android.graphics.Paint
+import android.graphics.Path
+import android.graphics.RadialGradient
+import android.graphics.Rect
+import android.graphics.RectF
+import android.graphics.Shader
+import android.graphics.SweepGradient
+import android.os.SystemClock
 import android.view.MotionEvent
 import android.view.View
-import android.view.ViewGroup
-import android.view.animation.DecelerateInterpolator
-import android.view.animation.OvershootInterpolator
-import android.view.inputmethod.EditorInfo
-import android.widget.Button
 import android.widget.FrameLayout
-import android.widget.HorizontalScrollView
-import android.widget.LinearLayout
-import android.widget.ScrollView
-import android.widget.TextView
-import java.io.File
-import kotlin.math.abs
+import kotlin.math.atan2
+import kotlin.math.cos
 import kotlin.math.hypot
+import kotlin.math.min
+import kotlin.math.sin
+import kotlin.random.Random
 
-class MyKeyboardService : InputMethodService() {
-
-    private var isRussian = true; private var isCaps = false; private var isCapsLocked = false
-    private var lastShiftTapTime = 0L; private var isSymbols = false; private var screenMode = "keyboard"
-    private var paintMode = false; private var selectedPaintColor = Color.parseColor("#D4AF37")
-    private var pressAnim = "rainbow"; private var waveEnabled = true; private var wavePalette = "cyan_green"
-    private var bgEffect = "none"; private var fontStyle = "lux_light"; private var vibroMode = "medium"
-    private var soundMode = "standard"; private var themeName = "vip_gold"; private var autoCorrectEnabled = true
-
-    private lateinit var rootFrame: KeyboardRootFrame; private lateinit var bgPhotoView: BackgroundImageView
-    private lateinit var keyboardContainer: LinearLayout; private lateinit var suggestionContainer: LinearLayout
-    private lateinit var keysContainer: LinearLayout; private lateinit var paintBottomBar: LinearLayout
-    private lateinit var settingsScreen: LinearLayout; private lateinit var colorPickerScreen: LinearLayout
-    private lateinit var effectView: EffectOverlayView; private lateinit var touchFxView: TouchWaveAndSwipeView
-
-    private val activeButtons = mutableListOf<Pair<String, Button>>()
-    private var toneGen: ToneGenerator? = null
-    private val handler = Handler(Looper.getMainLooper())
-    private var deleteStartTime = 0L; private var isDeleting = false
-    private var swipeActive = false; private var swipeStartX = 0f; private var swipeStartY = 0f
-    private val swipeBuffer = StringBuilder()
-
-    private val deleteRunnable = object : Runnable {
-        override fun run() {
-            if (!isDeleting) return
-            deleteSelectionOrChar(); triggerFeedback(null); updateT9Bar()
-            val e = System.currentTimeMillis() - deleteStartTime
-            handler.postDelayed(this, when { e < 500L -> 100L; e < 1000L -> 60L; e < 1500L -> 35L; else -> 18L })
+class KeyboardRootFrame(
+    context: Context,
+    private val kbContainer: View,
+    private val bgView: View,
+    private val fxView: View,
+    private val touchView: View
+) : FrameLayout(context) {
+    override fun onMeasure(widthMeasureSpec: Int, heightMeasureSpec: Int) {
+        super.onMeasure(widthMeasureSpec, heightMeasureSpec)
+        val w = measuredWidth; val h = measuredHeight
+        if (w > 0 && h > 0) {
+            val ws = MeasureSpec.makeMeasureSpec(w, MeasureSpec.EXACTLY)
+            val hs = MeasureSpec.makeMeasureSpec(h, MeasureSpec.EXACTLY)
+            if (bgView.visibility != GONE) bgView.measure(ws, hs)
+            if (fxView.visibility != GONE) fxView.measure(ws, hs)
+            if (touchView.visibility != GONE) touchView.measure(ws, hs)
         }
     }
 
-    private val numRow = listOf("1", "2", "3", "4", "5", "6", "7", "8", "9", "0")
-    private val ruRows = listOf(
-        listOf("й", "ц", "у", "к", "е", "н", "г", "ш", "щ", "з", "х"),
-        listOf("ф", "ы", "в", "а", "п", "р", "о", "л", "д", "ж", "э"),
-        listOf("⇧", "я", "ч", "с", "м", "и", "т", "ь", "б", "ю", "⌫")
-    )
-    private val enRows = listOf(
-        listOf("q", "w", "e", "r", "t", "y", "u", "i", "o", "p"),
-        listOf("a", "s", "d", "f", "g", "h", "j", "k", "l"),
-        listOf("⇧", "z", "x", "c", "v", "b", "n", "m", "⌫")
-    )
-    private val symRows = listOf(
-        listOf("1", "2", "3", "4", "5", "6", "7", "8", "9", "0"),
-        listOf("@", "#", "%", "_", "&", "-", "+", "(", ")", "/"),
-        listOf("<", ">", "=", "*", "\"", "'", ":", ";", "!", "?", "⌫")
-    )
+    override fun onLayout(changed: Boolean, left: Int, top: Int, right: Int, bottom: Int) {
+        super.onLayout(changed, left, top, right, bottom)
+        val w = right - left; val h = bottom - top
+        if (w > 0 && h > 0) {
+            if (bgView.visibility != GONE) bgView.layout(0, 0, w, h)
+            if (fxView.visibility != GONE) fxView.layout(0, 0, w, h)
+            if (touchView.visibility != GONE) touchView.layout(0, 0, w, h)
+        }
+    }
+}
 
-    override fun onEvaluateFullscreenMode(): Boolean = false
+class BackgroundImageView(context: Context) : View(context) {
+    private var bmp: Bitmap? = null
+    private val paint = Paint(Paint.FILTER_BITMAP_FLAG)
+    private val src = Rect()
+    private val dst = RectF()
 
-    override fun onStartInputView(info: EditorInfo?, restarting: Boolean) {
-        super.onStartInputView(info, restarting)
-        if (!::rootFrame.isInitialized) return
-        try {
-            loadPrefs(); AutoCorrectEngine.loadUserDict(this); refreshThemeBackground()
-            if (screenMode == "keyboard") { renderKeys(); updateT9Bar() }
-        } catch (_: Throwable) {}
+    fun setImage(bitmap: Bitmap?) { bmp = bitmap; invalidate() }
+    fun hasImage(): Boolean = bmp?.let { !it.isRecycled } == true
+
+    override fun onDraw(canvas: Canvas) {
+        val b = bmp ?: return
+        if (b.isRecycled || width <= 0 || height <= 0 || b.width <= 0 || b.height <= 0) return
+        val scale = maxOf(width.toFloat() / b.width, height.toFloat() / b.height)
+        val cw = (width / scale).toInt().coerceIn(1, b.width)
+        val ch = (height / scale).toInt().coerceIn(1, b.height)
+        val sx = ((b.width - cw) / 2).coerceAtLeast(0)
+        val sy = ((b.height - ch) / 2).coerceAtLeast(0)
+        src.set(sx, sy, sx + cw, sy + ch)
+        dst.set(0f, 0f, width.toFloat(), height.toFloat())
+        canvas.drawBitmap(b, src, dst, paint)
+    }
+}
+
+class EffectOverlayView(context: Context) : View(context) {
+    private class P(var x: Float, var y: Float, var sp: Float, var sz: Float, var ph: Float, var al: Int, var ch: String)
+    private var effect = "none"
+    private val particles = mutableListOf<P>()
+    private val paint = Paint(Paint.ANTI_ALIAS_FLAG)
+    private val matrixChars = "01アイウエオカキクケコ"
+    private var time = 0f
+
+    init { isClickable = false; isFocusable = false }
+    override fun onTouchEvent(event: MotionEvent): Boolean = false
+
+    fun setEffect(name: String) {
+        effect = name
+        initParticles(width, height)
+        if (name != "none" && visibility == VISIBLE) postInvalidateOnAnimation() else invalidate()
     }
 
-    override fun onFinishInputView(finishingInput: Boolean) {
-        super.onFinishInputView(finishingInput)
-        isDeleting = false; handler.removeCallbacks(deleteRunnable)
+    override fun onSizeChanged(w: Int, h: Int, oldw: Int, oldh: Int) {
+        super.onSizeChanged(w, h, oldw, oldh)
+        initParticles(w, h)
     }
 
-    override fun onDestroy() {
-        super.onDestroy()
-        isDeleting = false; handler.removeCallbacks(deleteRunnable)
-        try { toneGen?.release() } catch (_: Throwable) {}
+    override fun onVisibilityChanged(changedView: View, visibility: Int) {
+        super.onVisibilityChanged(changedView, visibility)
+        if (visibility == VISIBLE && effect != "none") postInvalidateOnAnimation()
     }
 
-    override fun onCreateInputView(): View = try {
-        loadPrefs(); AutoCorrectEngine.loadUserDict(this)
-        try { toneGen = ToneGenerator(AudioManager.STREAM_SYSTEM, 75) } catch (_: Throwable) {}
+    override fun onAttachedToWindow() {
+        super.onAttachedToWindow()
+        if (effect != "none" && visibility == VISIBLE) postInvalidateOnAnimation()
+    }
 
-        bgPhotoView = BackgroundImageView(this)
-        keyboardContainer = LinearLayout(this).apply {
-            orientation = LinearLayout.VERTICAL; setPadding(0, dp(4), 0, dp(10))
-            layoutParams = FrameLayout.LayoutParams(FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.WRAP_CONTENT)
-        }
-        keyboardContainer.addView(createTopBar())
-        keysContainer = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
-        keyboardContainer.addView(keysContainer)
-
-        paintBottomBar = LinearLayout(this).apply {
-            orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL
-            visibility = View.GONE; setPadding(dp(4), dp(8), dp(4), dp(2))
-        }
-        keyboardContainer.addView(paintBottomBar)
-
-        effectView = EffectOverlayView(this).apply { setEffect(bgEffect) }
-        touchFxView = TouchWaveAndSwipeView(this).apply { setWavePalette(wavePalette) }
-
-        settingsScreen = LinearLayout(this).apply {
-            orientation = LinearLayout.VERTICAL; visibility = View.GONE; setPadding(dp(12), dp(12), dp(12), dp(14))
-            layoutParams = FrameLayout.LayoutParams(FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.WRAP_CONTENT)
-        }
-        colorPickerScreen = LinearLayout(this).apply {
-            orientation = LinearLayout.VERTICAL; setBackgroundColor(Color.parseColor("#0A0A0F"))
-            visibility = View.GONE; setPadding(dp(12), dp(10), dp(12), dp(14))
-            layoutParams = FrameLayout.LayoutParams(FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.WRAP_CONTENT)
-        }
-
-        rootFrame = KeyboardRootFrame(this, keyboardContainer, bgPhotoView, effectView, touchFxView).apply {
-            layoutParams = ViewGroup.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT)
-            addView(bgPhotoView); addView(keyboardContainer); addView(effectView)
-            addView(touchFxView); addView(settingsScreen); addView(colorPickerScreen)
-        }
-        refreshThemeBackground(); renderKeys(); updateScreenVisibility()
-        rootFrame
-    } catch (t: Throwable) {
-        val msg = "${t::class.java.simpleName}:${t.message}\n\n" +
-            t.stackTrace.take(8).joinToString("\n") { "at ${it.className}.${it.methodName}:${it.lineNumber}" }
-        ScrollView(this).apply {
-            setBackgroundColor(Color.parseColor("#1A0509"))
-            layoutParams = ViewGroup.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(220))
-            addView(TextView(this@MyKeyboardService).apply {
-                text = "Ошибка MyKeyboard:\n$msg"; setTextColor(Color.parseColor("#FCA5A5"))
-                textSize = 12f; setTextIsSelectable(true); setPadding(dp(12), dp(12), dp(12), dp(12))
-            })
+    private fun initParticles(w: Int, h: Int) {
+        particles.clear()
+        if (w <= 0 || h <= 0 || effect == "none" || effect == "aurora" || effect == "cyber") return
+        val count = when (effect) { "rain" -> 34; "matrix" -> 26; "snow" -> 30; "stars" -> 36; else -> 22 }
+        repeat(count) {
+            particles.add(P(
+                x = Random.nextFloat() * w,
+                y = Random.nextFloat() * h,
+                sp = 1.2f + Random.nextFloat() * 3.2f,
+                sz = 2f + Random.nextFloat() * 4f,
+                ph = Random.nextFloat() * 6.28f,
+                al = 100 + Random.nextInt(140),
+                ch = matrixChars[Random.nextInt(matrixChars.length)].toString()
+            ))
         }
     }
 
-    private fun loadSafeBitmap(file: File): Bitmap? = try {
-        val opts = BitmapFactory.Options().apply { inJustDecodeBounds = true }
-        BitmapFactory.decodeFile(file.absolutePath, opts)
-        var s = 1
-        while (opts.outWidth / s > 1280 || opts.outHeight / s > 1280) s *= 2
-        BitmapFactory.decodeFile(file.absolutePath, BitmapFactory.Options().apply { inSampleSize = s })
-    } catch (_: Throwable) { null }
-
-    private fun refreshThemeBackground() {
-        val customFile = File(filesDir, "custom_bg.jpg")
-        val bmp = if (themeName == "custom" && customFile.exists()) loadSafeBitmap(customFile) else null
-        if (bmp != null) {
-            bgPhotoView.setImage(bmp); bgPhotoView.visibility = if (screenMode == "keyboard") View.VISIBLE else View.GONE
-            keyboardContainer.setBackgroundColor(Color.argb(110, 0, 0, 0))
-        } else {
-            bgPhotoView.setImage(null); bgPhotoView.visibility = View.GONE
-            keyboardContainer.background = GradientDrawable(GradientDrawable.Orientation.TOP_BOTTOM, KeyboardThemes.getBgColors(if (themeName == "custom") "vip_gold" else themeName))
+    override fun onDraw(canvas: Canvas) {
+        if (effect == "none" || width <= 0 || height <= 0) return
+        val w = width.toFloat(); val h = height.toFloat()
+        time += 0.03f
+        when (effect) {
+            "aurora" -> {
+                val shift = sin(time * 0.7f) * w * 0.25f
+                paint.shader = LinearGradient(
+                    shift, 0f, w + shift, h,
+                    intArrayOf(Color.argb(65, 0, 255, 170), Color.argb(70, 56, 189, 248), Color.argb(55, 168, 85, 247)),
+                    null, Shader.TileMode.MIRROR
+                )
+                canvas.drawRect(0f, 0f, w, h, paint)
+                paint.shader = null
+            }
+            "cyber" -> {
+                paint.shader = null; paint.strokeWidth = 2f
+                paint.color = Color.argb(50, 244, 114, 182)
+                var gx = (time * 18f) % 48f
+                while (gx < w) { canvas.drawLine(gx, 0f, gx, h, paint); gx += 48f }
+                val barY = ((time * 95f) % (h + 60f)) - 30f
+                paint.color = Color.argb(110, 56, 189, 248)
+                canvas.drawLine(0f, barY, w, barY, paint)
+            }
+            "snow" -> for (p in particles) {
+                p.y += p.sp * 0.8f; p.x += sin(time + p.ph) * 0.8f
+                if (p.y > h) { p.y = -6f; p.x = Random.nextFloat() * w }
+                paint.color = Color.argb(p.al, 255, 255, 255)
+                canvas.drawCircle(p.x, p.y, p.sz, paint)
+            }
+            "rain" -> {
+                paint.strokeWidth = 2.2f
+                for (p in particles) {
+                    p.y += p.sp * 4.2f; p.x -= p.sp * 0.7f
+                    if (p.y > h) { p.y = -20f; p.x = Random.nextFloat() * w }
+                    paint.color = Color.argb(p.al, 125, 211, 252)
+                    canvas.drawLine(p.x, p.y, p.x - 4f, p.y + 18f, paint)
+                }
+            }
+            "sakura" -> for (p in particles) {
+                p.y += p.sp * 0.7f; p.x += sin(time * 1.4f + p.ph) * 1.5f
+                if (p.y > h) { p.y = -10f; p.x = Random.nextFloat() * w }
+                paint.color = Color.argb(p.al, 255, 165, 200)
+                canvas.drawOval(p.x - p.sz * 1.3f, p.y - p.sz * 0.7f, p.x + p.sz * 1.3f, p.y + p.sz * 0.7f, paint)
+            }
+            "matrix" -> {
+                paint.textSize = 24f
+                for (p in particles) {
+                    p.y += p.sp * 2.2f
+                    if (p.y > h + 20f) { p.y = -20f; p.x = Random.nextFloat() * w; p.ch = matrixChars[Random.nextInt(matrixChars.length)].toString() }
+                    paint.color = Color.argb(p.al, 34, 255, 102)
+                    canvas.drawText(p.ch, p.x, p.y, paint)
+                }
+            }
+            "stars" -> for (p in particles) {
+                val tw = ((sin(time * 2.4f + p.ph) + 1f) * 0.5f * 200).toInt().coerceIn(25, 240)
+                paint.color = Color.argb(tw, 255, 244, 200)
+                canvas.drawCircle(p.x, p.y, p.sz * 0.75f, paint)
+            }
+            "fire" -> for (p in particles) {
+                p.y -= p.sp * 1.6f; p.x += sin(time * 2f + p.ph) * 1.1f
+                if (p.y < -10f) { p.y = h + 10f; p.x = Random.nextFloat() * w }
+                paint.color = Color.argb(p.al, 255, (110 + Random.nextInt(120)).coerceAtMost(255), 35)
+                canvas.drawCircle(p.x, p.y, p.sz * 0.9f, paint)
+            }
         }
+        if (isAttachedToWindow && visibility == VISIBLE) postInvalidateOnAnimation()
     }
+}
 
-    private fun updateScreenVisibility() {
-        keyboardContainer.visibility = if (screenMode == "keyboard") View.VISIBLE else View.GONE
-        bgPhotoView.visibility = if (screenMode == "keyboard" && themeName == "custom" && bgPhotoView.hasImage()) View.VISIBLE else View.GONE
-        effectView.visibility = if (screenMode == "keyboard" && bgEffect != "none") View.VISIBLE else View.GONE
-        touchFxView.visibility = if (screenMode == "keyboard") View.VISIBLE else View.GONE
-        settingsScreen.visibility = if (screenMode == "settings") View.VISIBLE else View.GONE
-        colorPickerScreen.visibility = if (screenMode == "color") View.VISIBLE else View.GONE
-        if (screenMode == "settings") renderSettingsScreen()
-        if (screenMode == "color") renderColorPickerScreen()
-        if (screenMode == "keyboard") { refreshThemeBackground(); updatePaintBar() }
-        rootFrame.requestLayout()
+class TouchWaveAndSwipeView(context: Context) : View(context) {
+    private class Wave(val x: Float, val y: Float, val t0: Long, val c1: Int, val c2: Int)
+    private var palette = "cyan_green"
+    private val waves = mutableListOf<Wave>()
+    private val trail = mutableListOf<Pair<Float, Float>>()
+    private val wavePaint = Paint(Paint.ANTI_ALIAS_FLAG)
+    private val ringPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.STROKE }
+    private val glowPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        style = Paint.Style.STROKE; strokeCap = Paint.Cap.ROUND; strokeJoin = Paint.Join.ROUND
     }
+    private val corePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        style = Paint.Style.STROKE; strokeCap = Paint.Cap.ROUND; strokeJoin = Paint.Join.ROUND
+    }
+    private val path = Path()
+    private val density = context.resources.displayMetrics.density
 
-    private fun createTopBar(): LinearLayout {
-        val bar = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL; setPadding(dp(4), dp(2), dp(4), dp(5)) }
-        val scroll = HorizontalScrollView(this).apply { isHorizontalScrollBarEnabled = false; layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f) }
-        suggestionContainer = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL }
-        scroll.addView(suggestionContainer); bar.addView(scroll
+    init { isClickable = false; isFocusable = false }
+    override fun onTouchEvent(event: MotionEvent): Boolean = false
+
+    fun setWavePalette(name: String) { palette = name; invalidate() }
+
+    private fun colors(): Pair<Int, Int> = when (palette) {
+        "pink_purple" -> Color.parseColor("#FF2E93") to Color.parseColor("#A855F7
